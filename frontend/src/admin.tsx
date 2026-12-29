@@ -1,0 +1,1235 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import type { EChartsOption } from 'echarts'
+import { Chart } from './Chart'
+import {
+  Activity,
+  BookOpen,
+  KeyRound,
+  LayoutDashboard,
+  LogOut,
+  Megaphone,
+  MessagesSquare,
+  ShieldCheck,
+  Sparkles,
+  Undo2,
+  Users,
+} from 'lucide-react'
+import {
+  api,
+  can,
+  clearToken,
+  type AdminConversation,
+  type AdminOverview,
+  type AdminSettings,
+  type AdminUsage,
+  type AgentRun,
+  type Announcement,
+  type BadCase,
+  type ChunkItem,
+  type DocumentItem,
+  type FeedbackItem,
+  type ModelCatalogItem,
+  type PermissionItem,
+  type RoleItem,
+  type UserInfo,
+} from './api'
+
+const KIND_LABEL: Record<string, string> = { chat: '对话', rag: '知识问答', extract: '结构化', eval: '评测', agent: 'Agent' }
+const SCOPE_LABEL: Record<string, string> = { shared: '共享', personal: '个人' }
+const ROLE_LABEL: Record<string, string> = { user: '普通用户', editor: '知识编辑', admin: '管理员' }
+const SOURCE_LABEL: Record<string, string> = { cloud: '云端供应商', local: '本地模型', custom: '自定义' }
+const STATUS_LABEL: Record<string, string> = { active: '正常', disabled: '停用' }
+
+function formatTime(value?: string) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value.replace('T', ' ').slice(0, 19)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function AdminShell({ children, user }: { children: ReactNode; user: UserInfo }) {
+  const navigate = useNavigate()
+  return (
+    <div className="app-shell admin-shell">
+      <aside className="sidebar admin-sidebar">
+        <div className="brand">
+          <span className="brand-mark"><Sparkles size={20} /></span>
+          <div>
+            DocCite 后台
+            <span>{user.email}</span>
+          </div>
+        </div>
+        <nav className="nav">
+          {can(user, 'admin.overview') && <NavLink to="/admin" end><LayoutDashboard size={16} />总览</NavLink>}
+          {can(user, 'admin.settings') && <NavLink to="/admin/settings"><KeyRound size={16} />模型与密钥</NavLink>}
+          {can(user, 'admin.knowledge') && <NavLink to="/admin/knowledge"><BookOpen size={16} />知识库管理</NavLink>}
+          {can(user, 'admin.users') && <NavLink to="/admin/users"><Users size={16} />用户管理</NavLink>}
+          {can(user, 'admin.roles') && <NavLink to="/admin/roles"><ShieldCheck size={16} />角色与权限</NavLink>}
+          {can(user, 'admin.audit') && <NavLink to="/admin/audit"><MessagesSquare size={16} />会话与调用</NavLink>}
+          {can(user, 'admin.ops') && <NavLink to="/admin/ops"><Activity size={16} />Agent / 坏例 / 反馈</NavLink>}
+          {can(user, 'admin.announce') && <NavLink to="/admin/announce"><Megaphone size={16} />公告</NavLink>}
+          <NavLink to="/home"><Undo2 size={16} />返回前台</NavLink>
+        </nav>
+        <div className="sidebar-foot">
+          <button className="btn secondary" onClick={() => { clearToken(); navigate('/login') }}><LogOut size={16} />退出</button>
+        </div>
+      </aside>
+      <main className="main admin-main">{children}</main>
+    </div>
+  )
+}
+
+function Denied({ code }: { code: string }) {
+  return (
+    <div className="panel stack">
+      <h1 className="page-title"><ShieldCheck size={22} />无权访问</h1>
+      <p className="muted">当前角色缺少权限：{code}</p>
+    </div>
+  )
+}
+
+function PageHead({ icon, title, desc, extra }: { icon: ReactNode; title: string; desc: string; extra?: ReactNode }) {
+  return (
+    <div className="admin-page-head">
+      <div>
+        <h1 className="page-title">{icon}{title}</h1>
+        <p className="muted">{desc}</p>
+      </div>
+      {extra}
+    </div>
+  )
+}
+
+function Toast({ text, tone }: { text: string; tone: 'ok' | 'danger' }) {
+  if (!text) return null
+  return <div className={`admin-toast ${tone}`} role="status">{text}</div>
+}
+
+function ConfirmDialog({
+  title,
+  body,
+  confirmText,
+  onCancel,
+  onConfirm,
+}: {
+  title: string
+  body: string
+  confirmText: string
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div className="modal-mask" onClick={onCancel}>
+      <div className="modal-card admin-confirm" onClick={(event) => event.stopPropagation()}>
+        <h2>{title}</h2>
+        <p className="muted">{body}</p>
+        <div className="row admin-confirm-actions">
+          <button className="btn secondary" type="button" onClick={onCancel}>取消</button>
+          <button className="btn danger" type="button" onClick={onConfirm}>{confirmText}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EmptyRow({ cols, text }: { cols: number; text: string }) {
+  return <tr><td colSpan={cols} className="admin-empty">{text}</td></tr>
+}
+
+function catalogFromSettings(form: AdminSettings): ModelCatalogItem[] {
+  if (form.llm_model_catalog?.length) return form.llm_model_catalog
+  const ids = form.llm_models?.length ? form.llm_models : [form.llm_model].filter(Boolean)
+  return ids.map((id) => ({
+    id,
+    name: id,
+    source: 'cloud',
+    base_url: form.llm_base_url,
+    enabled: true,
+  }))
+}
+
+function OverviewPage() {
+  const [data, setData] = useState<AdminOverview | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => { api.adminOverview().then(setData).catch((err) => setError(err.message)) }, [])
+
+  const trendOption = useMemo<EChartsOption>(() => ({
+    color: ['#2563eb', '#0ea5e9'],
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['调用次数', '费用'], top: 0 },
+    grid: { left: 40, right: 48, top: 40, bottom: 28 },
+    xAxis: { type: 'category', data: data?.usage_trend.map((item) => item.date) || [] },
+    yAxis: [{ type: 'value', minInterval: 1 }, { type: 'value' }],
+    series: [
+      { name: '调用次数', type: 'line', smooth: true, areaStyle: { opacity: 0.12 }, data: data?.usage_trend.map((item) => item.count) || [] },
+      { name: '费用', type: 'bar', yAxisIndex: 1, barWidth: 16, data: data?.usage_trend.map((item) => Number(item.cost.toFixed(6))) || [] },
+    ],
+  }), [data])
+
+  const kindOption = useMemo<EChartsOption>(() => ({
+    color: ['#2563eb', '#0ea5e9', '#38bdf8', '#93c5fd', '#1d4ed8'],
+    tooltip: { trigger: 'item' },
+    series: [{
+      type: 'pie',
+      radius: ['46%', '70%'],
+      data: (data?.usage_by_kind || []).map((item) => ({ name: KIND_LABEL[item.name] || item.name, value: item.value })),
+    }],
+  }), [data])
+
+  const scopeOption = useMemo<EChartsOption>(() => ({
+    color: ['#2563eb', '#94a3b8'],
+    tooltip: { trigger: 'item' },
+    series: [{
+      type: 'pie',
+      radius: '68%',
+      data: (data?.docs_by_scope || []).map((item) => ({ name: SCOPE_LABEL[item.name] || item.name, value: item.value })),
+    }],
+  }), [data])
+
+  const roleOption = useMemo<EChartsOption>(() => {
+    const values = (data?.users_by_role || []).map((item) => item.value)
+    return {
+      color: ['#2563eb'],
+      tooltip: { trigger: 'axis' },
+      grid: { left: 72, right: 16, top: 16, bottom: 24 },
+      xAxis: { type: 'value', min: 0, max: Math.max(1, ...values), minInterval: 1 },
+      yAxis: { type: 'category', data: (data?.users_by_role || []).map((item) => ROLE_LABEL[item.name] || item.name) },
+      series: [{ type: 'bar', barWidth: 16, data: values }],
+    }
+  }, [data])
+
+  return (
+    <div className="admin-page">
+      <PageHead icon={<LayoutDashboard size={22} />} title="总览" desc="查看用户、文档、会话和调用的整体情况。" extra={<span className="chip">{data?.mock_llm ? '演示模型' : '真实模型'}</span>} />
+      {error && <p className="danger">{error}</p>}
+      <div className="kpi kpi-6">
+        <div className="kpi-card"><div className="muted">用户</div><strong>{data?.users ?? 0}</strong></div>
+        <div className="kpi-card"><div className="muted">文档</div><strong>{data?.documents ?? 0}</strong></div>
+        <div className="kpi-card"><div className="muted">共享文档</div><strong>{data?.shared_documents ?? 0}</strong></div>
+        <div className="kpi-card"><div className="muted">会话</div><strong>{data?.conversations ?? 0}</strong></div>
+        <div className="kpi-card"><div className="muted">调用</div><strong>{data?.usage_logs ?? 0}</strong></div>
+        <div className="kpi-card"><div className="muted">费用</div><strong>{data ? data.cost.toFixed(4) : 0}</strong></div>
+      </div>
+      <div className="chart-grid">
+        <div className="panel">
+          <h2>近 7 日调用</h2>
+          <Chart option={trendOption} height={300} />
+        </div>
+        <div className="panel">
+          <h2>调用类型</h2>
+          <Chart option={kindOption} height={300} />
+        </div>
+      </div>
+      <div className="chart-grid">
+        <div className="panel">
+          <h2>用户角色</h2>
+          <Chart option={roleOption} height={240} />
+        </div>
+        <div className="panel">
+          <h2>文档构成</h2>
+          <Chart option={scopeOption} height={240} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SettingsPage() {
+  const [form, setForm] = useState<AdminSettings | null>(null)
+  const [catalog, setCatalog] = useState<ModelCatalogItem[]>([])
+  const [apiKey, setApiKey] = useState('')
+  const [draft, setDraft] = useState({ id: '', name: '', source: 'local' as ModelCatalogItem['source'], base_url: '' })
+  const [modelQuery, setModelQuery] = useState('')
+  const [sourceFilter, setSourceFilter] = useState('all')
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [busy, setBusy] = useState('')
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  async function load() {
+    const settings = await api.adminSettings()
+    setForm(settings)
+    setCatalog(catalogFromSettings(settings))
+  }
+
+  useEffect(() => {
+    load().catch((err) => notify(err instanceof Error ? err.message : '配置加载失败', 'danger'))
+  }, [])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  if (!form) return <p className="muted">加载配置中...</p>
+
+  const visibleModels = catalog.filter((item) => {
+    const keyword = modelQuery.trim().toLowerCase()
+    const hit = !keyword || `${item.id} ${item.name} ${item.base_url}`.toLowerCase().includes(keyword)
+    return hit && (sourceFilter === 'all' || item.source === sourceFilter)
+  })
+
+  function updateCatalog(next: ModelCatalogItem[]) {
+    setCatalog(next)
+    const enabled = next.filter((item) => item.enabled).map((item) => item.id)
+    const fallback = enabled[0] || form!.llm_model
+    setForm({ ...form!, llm_models: enabled.length ? enabled : [fallback], llm_model: enabled.includes(form!.llm_model) ? form!.llm_model : fallback })
+  }
+
+  async function saveConfig() {
+    setBusy('save')
+    try {
+      const enabled = catalog.filter((item) => item.enabled).map((item) => item.id)
+      const saved = await api.saveSettings({
+        llm_api_key: apiKey,
+        llm_base_url: form!.llm_base_url,
+        llm_model: form!.llm_model,
+        llm_models: enabled.length ? enabled : [form!.llm_model],
+        llm_model_catalog: catalog,
+        llm_input_price_per_million: form!.llm_input_price_per_million,
+        llm_output_price_per_million: form!.llm_output_price_per_million,
+        rag_top_k: form!.rag_top_k,
+        rag_min_score: form!.rag_min_score,
+        agent_max_steps: form!.agent_max_steps,
+        system_prompt: form!.system_prompt,
+        site_name: form!.site_name,
+      })
+      setForm(saved)
+      setCatalog(catalogFromSettings(saved))
+      setApiKey('')
+      notify('配置已保存到数据库，立即生效。')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead icon={<KeyRound size={22} />} title="模型与密钥" desc="密钥、默认模型和可用模型都保存在数据库。模型目录按表格维护，后续可继续接入本地模型。" />
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>接入配置</h2>
+            <p className="muted">当前状态：{form.llm_configured ? `已配置 ${form.llm_api_key_masked}` : '未配置，正在使用演示模型'}</p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>站点名称<input value={form.site_name} onChange={(e) => setForm({ ...form, site_name: e.target.value })} /></label>
+          <label>API Key（留空表示不修改）
+            <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={form.llm_api_key_masked || '尚未配置'} />
+          </label>
+          <label>Base URL<input value={form.llm_base_url} onChange={(e) => setForm({ ...form, llm_base_url: e.target.value })} /></label>
+          <label>默认模型
+            <select value={form.llm_model} onChange={(e) => {
+              const nextId = e.target.value
+              const next = catalog.map((item) => item.id === nextId ? { ...item, enabled: true } : item)
+              setCatalog(next)
+              setForm({ ...form, llm_model: nextId, llm_models: next.filter((item) => item.enabled).map((item) => item.id) })
+              notify(`默认模型已切换为 ${nextId}，保存后生效。`)
+            }}>
+              {catalog.filter((item) => item.enabled || item.id === form.llm_model).map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+            </select>
+          </label>
+          <label>输入单价 / 百万 token<input type="number" value={form.llm_input_price_per_million} onChange={(e) => setForm({ ...form, llm_input_price_per_million: Number(e.target.value) })} /></label>
+          <label>输出单价 / 百万 token<input type="number" value={form.llm_output_price_per_million} onChange={(e) => setForm({ ...form, llm_output_price_per_million: Number(e.target.value) })} /></label>
+        </div>
+      </section>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>模型目录</h2>
+            <p className="muted">启用后的模型会出现在前台智能问答和知识问答中。本地模型可先登记接口地址。</p>
+          </div>
+          <button className="btn secondary" type="button" disabled={busy === 'refresh'} onClick={async () => {
+            setBusy('refresh')
+            try {
+              const result = await api.adminModels()
+              let added = 0
+              const next = [...catalog]
+              for (const id of result.models) {
+                if (!next.some((item) => item.id === id)) {
+                  next.push({ id, name: id, source: 'cloud', base_url: form.llm_base_url, enabled: false })
+                  added += 1
+                }
+              }
+              setCatalog(next)
+              notify(added ? `已刷新供应商列表，新增 ${added} 个模型，保存后生效。` : '供应商列表已是最新。')
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '模型列表加载失败', 'danger')
+            } finally {
+              setBusy('')
+            }
+          }}>刷新供应商列表</button>
+        </div>
+        <div className="admin-toolbar">
+          <input value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} placeholder="搜索模型标识、名称或接口地址" />
+          <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+            <option value="all">全部来源</option>
+            <option value="cloud">云端供应商</option>
+            <option value="local">本地模型</option>
+            <option value="custom">自定义</option>
+          </select>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>模型标识</th>
+                <th>显示名称</th>
+                <th>来源</th>
+                <th>接口地址</th>
+                <th>启用</th>
+                <th>默认</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleModels.length === 0 && <EmptyRow cols={7} text="没有匹配的模型" />}
+              {visibleModels.map((item) => (
+                <tr key={item.id}>
+                  <td><code>{item.id}</code></td>
+                  <td>{item.name || item.id}</td>
+                  <td><span className={`status-pill ${item.source}`}>{SOURCE_LABEL[item.source] || item.source}</span></td>
+                  <td className="admin-ellipsis">{item.base_url || form.llm_base_url || '-'}</td>
+                  <td>
+                    <label className="admin-check">
+                      <input
+                        type="checkbox"
+                        checked={item.enabled}
+                        onChange={(e) => {
+                          if (!e.target.checked && item.id === form.llm_model) {
+                            notify('默认模型不能停用，请先切换默认模型。', 'danger')
+                            return
+                          }
+                          updateCatalog(catalog.map((row) => row.id === item.id ? { ...row, enabled: e.target.checked } : row))
+                          notify(e.target.checked ? `已启用 ${item.id}，保存后前台可切换。` : `已停用 ${item.id}，保存后生效。`)
+                        }}
+                      />
+                      {item.enabled ? '启用' : '停用'}
+                    </label>
+                  </td>
+                  <td>{item.id === form.llm_model ? <span className="status-pill ok">默认</span> : '-'}</td>
+                  <td className="admin-actions">
+                    <button className="btn secondary" type="button" disabled={item.id === form.llm_model} onClick={() => {
+                      const next = catalog.map((row) => row.id === item.id ? { ...row, enabled: true } : row)
+                      setCatalog(next)
+                      setForm({ ...form, llm_model: item.id, llm_models: next.filter((row) => row.enabled).map((row) => row.id) })
+                      notify(`已将 ${item.id} 设为默认模型，保存后生效。`)
+                    }}>设为默认</button>
+                    <button className="btn danger" type="button" disabled={item.id === form.llm_model} onClick={() => {
+                      updateCatalog(catalog.filter((row) => row.id !== item.id))
+                      notify(`已从目录移除 ${item.id}，保存后生效。`)
+                    }}>移除</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="admin-add-grid">
+          <input value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} placeholder="模型标识，如 qwen2.5:7b" />
+          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="显示名称" />
+          <select value={draft.source} onChange={(e) => setDraft({ ...draft, source: e.target.value as ModelCatalogItem['source'] })}>
+            <option value="cloud">云端供应商</option>
+            <option value="local">本地模型</option>
+            <option value="custom">自定义</option>
+          </select>
+          <input value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} placeholder="接口地址，本地模型可填写" />
+          <button className="btn secondary" type="button" onClick={() => {
+            const id = draft.id.trim()
+            if (!id) {
+              notify('请填写模型标识。', 'danger')
+              return
+            }
+            if (catalog.some((item) => item.id === id)) {
+              notify('该模型已在目录中。', 'danger')
+              return
+            }
+            const next = [...catalog, {
+              id,
+              name: draft.name.trim() || id,
+              source: draft.source,
+              base_url: draft.base_url.trim() || form.llm_base_url,
+              enabled: true,
+            }]
+            updateCatalog(next)
+            setDraft({ id: '', name: '', source: 'local', base_url: '' })
+            notify(`已添加模型 ${id}，保存后生效。`)
+          }}>添加模型</button>
+        </div>
+      </section>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>检索与提示词</h2>
+            <p className="muted">这些参数会影响知识问答召回和拒答。</p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>检索条数<input type="number" value={form.rag_top_k} onChange={(e) => setForm({ ...form, rag_top_k: Number(e.target.value) })} /></label>
+          <label>拒答阈值<input type="number" step="0.01" value={form.rag_min_score} onChange={(e) => setForm({ ...form, rag_min_score: Number(e.target.value) })} /></label>
+          <label>Agent 最大步数<input type="number" value={form.agent_max_steps} onChange={(e) => setForm({ ...form, agent_max_steps: Number(e.target.value) })} /></label>
+        </div>
+        <label>系统提示词<textarea value={form.system_prompt} onChange={(e) => setForm({ ...form, system_prompt: e.target.value })} /></label>
+        <div className="admin-actions-bar">
+          <button className="btn" type="button" disabled={busy === 'save'} onClick={saveConfig}>保存配置</button>
+          <button className="btn secondary" type="button" disabled={busy === 'test'} onClick={async () => {
+            setBusy('test')
+            try {
+              const result = await api.testSettings()
+              notify(`${result.mock_llm ? '演示模型' : result.model} 连接成功 · ${result.preview} · ${result.latency_ms}ms`)
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '测试失败', 'danger')
+            } finally {
+              setBusy('')
+            }
+          }}>测试连接</button>
+          <button className="btn danger" type="button" onClick={() => {
+            setConfirmClear(true)
+            notify('清空密钥需要二次确认。', 'danger')
+          }}>清空密钥</button>
+        </div>
+      </section>
+
+      {confirmClear && (
+        <ConfirmDialog
+          title="确认清空 API Key"
+          body="清空后系统会立即切回演示模型，前台真实问答将不可用。此操作需要再次确认。"
+          confirmText="确认清空"
+          onCancel={() => {
+            setConfirmClear(false)
+            notify('已取消清空密钥。')
+          }}
+          onConfirm={async () => {
+            try {
+              const saved = await api.saveSettings({ clear_api_key: true })
+              setForm(saved)
+              setCatalog(catalogFromSettings(saved))
+              setConfirmClear(false)
+              notify('已清空 API Key，当前使用演示模型。')
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '清空失败', 'danger')
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function KnowledgeAdminPage() {
+  const [docs, setDocs] = useState<DocumentItem[]>([])
+  const [chunks, setChunks] = useState<ChunkItem[]>([])
+  const [activeId, setActiveId] = useState<number | null>(null)
+  const [category, setCategory] = useState('共享资料')
+  const [query, setQuery] = useState('')
+  const [scope, setScope] = useState('all')
+  const [categoryFilter, setCategoryFilter] = useState('all')
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+  const [pendingDelete, setPendingDelete] = useState<DocumentItem | null>(null)
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  async function refresh() {
+    setDocs(await api.adminDocuments())
+  }
+  useEffect(() => { refresh().catch((err) => notify(err instanceof Error ? err.message : '文档加载失败', 'danger')) }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  const categories = Array.from(new Set(docs.map((doc) => doc.category || '未分类')))
+  const visible = docs.filter((doc) => {
+    const keyword = query.trim().toLowerCase()
+    const hit = !keyword || `${doc.filename} ${doc.owner_email || ''} ${doc.category || ''}`.toLowerCase().includes(keyword)
+    return hit && (scope === 'all' || doc.scope === scope) && (categoryFilter === 'all' || (doc.category || '未分类') === categoryFilter)
+  })
+  const active = docs.find((doc) => doc.id === activeId) || null
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead icon={<BookOpen size={22} />} title="知识库管理" desc="维护共享文档和个人文档，支持按范围、分类和关键词筛选。" />
+      <section className="panel admin-card stack">
+        <div className="admin-toolbar">
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索文件名、所有者或分类" />
+          <select value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="all">全部范围</option>
+            <option value="shared">共享文档</option>
+            <option value="personal">个人文档</option>
+          </select>
+          <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+            <option value="all">全部分类</option>
+            {categories.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="上传分类" />
+          <label className="file-pick admin-file">
+            上传共享文档
+            <input type="file" accept=".md,.txt,.pdf,.markdown" onChange={async (e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (!file) return
+              try {
+                await api.adminUpload(file, category.trim() || '共享资料')
+                await refresh()
+                notify(`已上传 ${file.name}`)
+              } catch (err) {
+                notify(err instanceof Error ? err.message : '上传失败', 'danger')
+              }
+            }} />
+          </label>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>文件名</th>
+                <th>范围</th>
+                <th>分类</th>
+                <th>所有者</th>
+                <th>字数</th>
+                <th>上传时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.length === 0 && <EmptyRow cols={7} text="没有匹配的文档" />}
+              {visible.map((doc) => (
+                <tr key={doc.id} className={activeId === doc.id ? 'active' : ''}>
+                  <td>{doc.filename}</td>
+                  <td><span className={`status-pill ${doc.scope || ''}`}>{SCOPE_LABEL[doc.scope || ''] || doc.scope || '-'}</span></td>
+                  <td>{doc.category || '未分类'}</td>
+                  <td>{doc.owner_email || '-'}</td>
+                  <td>{doc.char_count}</td>
+                  <td>{formatTime(doc.created_at)}</td>
+                  <td className="admin-actions">
+                    <button className="btn secondary" type="button" onClick={async () => {
+                      try {
+                        setActiveId(doc.id)
+                        setChunks(await api.adminChunks(doc.id))
+                        notify(`已打开 ${doc.filename} 的切片。`)
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : '切片加载失败', 'danger')
+                      }
+                    }}>查看切片</button>
+                    <button className="btn secondary" type="button" onClick={async () => {
+                      try {
+                        await api.reindex(doc.id)
+                        await refresh()
+                        notify(`已重建 ${doc.filename} 的索引。`)
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : '重建失败', 'danger')
+                      }
+                    }}>重建索引</button>
+                    <button className="btn danger" type="button" onClick={() => setPendingDelete(doc)}>删除</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">共 {visible.length} 条，全部文档 {docs.length} 条。</p>
+      </section>
+      {active && (
+        <section className="panel admin-card stack">
+          <div className="admin-card-head">
+            <div>
+              <h2>{active.filename}</h2>
+              <p className="muted">{SCOPE_LABEL[active.scope || ''] || active.scope} · {active.category || '未分类'} · {chunks.length} 个切片</p>
+            </div>
+            <button className="btn secondary" type="button" onClick={() => { setActiveId(null); setChunks([]); notify('已关闭切片预览。') }}>关闭预览</button>
+          </div>
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead><tr><th>序号</th><th>切片内容</th></tr></thead>
+              <tbody>
+                {chunks.length === 0 && <EmptyRow cols={2} text="暂无切片" />}
+                {chunks.map((chunk) => (
+                  <tr key={chunk.id}>
+                    <td>#{chunk.chunk_index + 1}</td>
+                    <td className="admin-chunk">{chunk.content}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {pendingDelete && (
+        <ConfirmDialog
+          title="确认删除文档"
+          body={`删除后不可恢复：${pendingDelete.filename}`}
+          confirmText="确认删除"
+          onCancel={() => { setPendingDelete(null); notify('已取消删除。') }}
+          onConfirm={async () => {
+            try {
+              await api.adminDeleteDocument(pendingDelete.id)
+              if (activeId === pendingDelete.id) { setActiveId(null); setChunks([]) }
+              setPendingDelete(null)
+              await refresh()
+              notify('文档已删除。')
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '删除失败', 'danger')
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function UsersPage() {
+  const [users, setUsers] = useState<UserInfo[]>([])
+  const [roles, setRoles] = useState<RoleItem[]>([])
+  const [query, setQuery] = useState('')
+  const [roleFilter, setRoleFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  async function refresh() {
+    setUsers(await api.adminUsers())
+    setRoles(await api.adminRoles())
+  }
+  useEffect(() => { refresh().catch((err) => notify(err instanceof Error ? err.message : '用户加载失败', 'danger')) }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  const roleOptions = roles.length ? roles : [
+    { id: 1, code: 'user', name: '普通用户', description: '', builtin: true, permissions: [] },
+    { id: 2, code: 'editor', name: '知识编辑', description: '', builtin: true, permissions: [] },
+    { id: 3, code: 'admin', name: '管理员', description: '', builtin: true, permissions: [] },
+  ]
+  const visible = users.filter((user) => {
+    const keyword = query.trim().toLowerCase()
+    const hit = !keyword || user.email.toLowerCase().includes(keyword)
+    return hit && (roleFilter === 'all' || user.role === roleFilter) && (statusFilter === 'all' || user.status === statusFilter)
+  })
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead icon={<Users size={22} />} title="用户管理" desc="按邮箱、角色和状态筛选用户，并调整角色或启用状态。" />
+      <section className="panel admin-card stack">
+        <div className="admin-toolbar">
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索邮箱" />
+          <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+            <option value="all">全部角色</option>
+            {roleOptions.map((role) => <option key={role.code} value={role.code}>{role.name}</option>)}
+          </select>
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <option value="all">全部状态</option>
+            <option value="active">正常</option>
+            <option value="disabled">停用</option>
+          </select>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>邮箱</th>
+                <th>角色</th>
+                <th>状态</th>
+                <th>调整角色</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.length === 0 && <EmptyRow cols={6} text="没有匹配的用户" />}
+              {visible.map((user) => (
+                <tr key={user.id}>
+                  <td>{user.id}</td>
+                  <td>{user.email}</td>
+                  <td><span className="status-pill">{roleOptions.find((role) => role.code === user.role)?.name || user.role}</span></td>
+                  <td><span className={`status-pill ${user.status}`}>{STATUS_LABEL[user.status] || user.status}</span></td>
+                  <td>
+                    <select
+                      value={user.role}
+                      onChange={async (e) => {
+                        try {
+                          await api.updateUser(user.id, { role: e.target.value })
+                          await refresh()
+                          notify(`已将 ${user.email} 的角色更新为 ${roleOptions.find((role) => role.code === e.target.value)?.name || e.target.value}。`)
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : '更新失败', 'danger')
+                        }
+                      }}
+                    >
+                      {roleOptions.map((role) => <option key={role.code} value={role.code}>{role.name}</option>)}
+                    </select>
+                  </td>
+                  <td className="admin-actions">
+                    <button className={user.status === 'active' ? 'btn danger' : 'btn secondary'} type="button" onClick={async () => {
+                      try {
+                        const next = user.status === 'active' ? 'disabled' : 'active'
+                        await api.updateUser(user.id, { status: next })
+                        await refresh()
+                        notify(next === 'disabled' ? `已停用 ${user.email}。` : `已启用 ${user.email}。`)
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : '更新失败', 'danger')
+                      }
+                    }}>{user.status === 'active' ? '停用' : '启用'}</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">共 {visible.length} 人，全部用户 {users.length} 人。</p>
+      </section>
+    </div>
+  )
+}
+
+function RolesPage() {
+  const [roles, setRoles] = useState<RoleItem[]>([])
+  const [permissions, setPermissions] = useState<PermissionItem[]>([])
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [code, setCode] = useState('reviewer')
+  const [name, setName] = useState('审核员')
+  const [description, setDescription] = useState('可查看后台运营记录')
+  const [checked, setChecked] = useState<string[]>([])
+  const [query, setQuery] = useState('')
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+  const [pendingDelete, setPendingDelete] = useState<RoleItem | null>(null)
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  const selected = roles.find((item) => item.id === selectedId) || null
+  const groups = permissions.reduce<Record<string, PermissionItem[]>>((acc, item) => {
+    acc[item.group_name] = acc[item.group_name] || []
+    acc[item.group_name].push(item)
+    return acc
+  }, {})
+  const visible = roles.filter((role) => {
+    const keyword = query.trim().toLowerCase()
+    const hit = !keyword || `${role.name} ${role.code} ${role.description}`.toLowerCase().includes(keyword)
+    const typeOk = typeFilter === 'all' || (typeFilter === 'builtin' ? role.builtin : !role.builtin)
+    return hit && typeOk
+  })
+
+  async function refresh(keepId = selectedId) {
+    const [roleList, permList] = await Promise.all([api.adminRoles(), api.adminPermissions()])
+    setRoles(roleList)
+    setPermissions(permList)
+    const current = roleList.find((item) => item.id === keepId) || roleList[0]
+    if (current) loadRole(current)
+  }
+
+  function loadRole(role: RoleItem) {
+    setSelectedId(role.id)
+    setCode(role.code)
+    setName(role.name)
+    setDescription(role.description)
+    setChecked(role.permissions)
+  }
+
+  useEffect(() => { refresh(null).catch((err) => notify(err instanceof Error ? err.message : '角色加载失败', 'danger')) }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  function toggle(codeValue: string) {
+    setChecked((prev) => prev.includes(codeValue) ? prev.filter((item) => item !== codeValue) : [...prev, codeValue])
+  }
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead
+        icon={<ShieldCheck size={22} />}
+        title="角色与权限"
+        desc="用表格查看角色，再配置对应权限。"
+        extra={<button className="btn" type="button" onClick={() => {
+          setSelectedId(null)
+          setCode('reviewer')
+          setName('审核员')
+          setDescription('自定义角色')
+          setChecked(['portal.home', 'admin.overview', 'admin.ops'])
+          notify('已进入新建角色，填写后保存即可。')
+        }}>新建角色</button>}
+      />
+      <section className="panel admin-card stack">
+        <div className="admin-toolbar">
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索角色名称、编码或说明" />
+          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+            <option value="all">全部类型</option>
+            <option value="builtin">内置角色</option>
+            <option value="custom">自定义角色</option>
+          </select>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>角色名称</th>
+                <th>编码</th>
+                <th>类型</th>
+                <th>权限数</th>
+                <th>说明</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.length === 0 && <EmptyRow cols={6} text="没有匹配的角色" />}
+              {visible.map((role) => (
+                <tr key={role.id} className={selectedId === role.id ? 'active' : ''}>
+                  <td>{role.name}</td>
+                  <td><code>{role.code}</code></td>
+                  <td><span className={`status-pill ${role.builtin ? 'cloud' : 'custom'}`}>{role.builtin ? '内置' : '自定义'}</span></td>
+                  <td>{role.code === 'admin' ? permissions.length || role.permissions.length : role.permissions.length}</td>
+                  <td>{role.description || '-'}</td>
+                  <td className="admin-actions">
+                    <button className="btn secondary" type="button" onClick={() => { loadRole(role); notify(`正在配置 ${role.name}。`) }}>配置权限</button>
+                    {!role.builtin && <button className="btn danger" type="button" onClick={() => setPendingDelete(role)}>删除</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>{selected ? `配置角色：${selected.name}` : '新建角色'}</h2>
+            <p className="muted">{selected?.code === 'admin' ? '管理员默认拥有全部权限。' : '勾选权限后保存。'}</p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>编码<input value={code} disabled={Boolean(selected?.builtin)} onChange={(e) => setCode(e.target.value)} /></label>
+          <label>名称<input value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label>说明<input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>分组</th>
+                <th>权限</th>
+                <th>权限码</th>
+                <th>授权</th>
+              </tr>
+            </thead>
+            <tbody>
+              {permissions.length === 0 && <EmptyRow cols={4} text="暂无权限定义" />}
+              {Object.entries(groups).flatMap(([group, items]) => items.map((item) => (
+                <tr key={item.code}>
+                  <td>{group}</td>
+                  <td>{item.name}</td>
+                  <td><code>{item.code}</code></td>
+                  <td>
+                    <label className="admin-check">
+                      <input
+                        type="checkbox"
+                        checked={selected?.code === 'admin' || checked.includes(item.code)}
+                        disabled={selected?.code === 'admin'}
+                        onChange={() => toggle(item.code)}
+                      />
+                      {selected?.code === 'admin' || checked.includes(item.code) ? '已授权' : '未授权'}
+                    </label>
+                  </td>
+                </tr>
+              )))}
+            </tbody>
+          </table>
+        </div>
+        <div className="admin-actions-bar">
+          <button className="btn" type="button" onClick={async () => {
+            try {
+              const payload = { code, name, description, permissions: selected?.code === 'admin' ? permissions.map((item) => item.code) : checked }
+              const saved = selected ? await api.updateRole(selected.id, payload) : await api.createRole(payload)
+              notify(selected ? '角色权限已更新。' : '新角色已创建。')
+              await refresh(saved.id)
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '保存失败', 'danger')
+            }
+          }}>保存角色</button>
+        </div>
+      </section>
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title="确认删除角色"
+          body={`删除后，使用该角色的用户需要重新分配。角色：${pendingDelete.name}`}
+          confirmText="确认删除"
+          onCancel={() => { setPendingDelete(null); notify('已取消删除。') }}
+          onConfirm={async () => {
+            try {
+              await api.deleteRole(pendingDelete.id)
+              setPendingDelete(null)
+              notify('角色已删除。')
+              await refresh(null)
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '删除失败', 'danger')
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function AuditPage() {
+  const [conversations, setConversations] = useState<AdminConversation[]>([])
+  const [usage, setUsage] = useState<AdminUsage[]>([])
+  const [tab, setTab] = useState<'conversations' | 'usage'>('conversations')
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState('all')
+  const [model, setModel] = useState('all')
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  useEffect(() => {
+    Promise.all([api.adminConversations(), api.adminUsage()])
+      .then(([conv, logs]) => { setConversations(conv); setUsage(logs) })
+      .catch((err) => notify(err instanceof Error ? err.message : '审计数据加载失败', 'danger'))
+  }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  const models = Array.from(new Set(usage.map((item) => item.model).filter(Boolean)))
+  const visibleConversations = conversations.filter((item) => {
+    const keyword = query.trim().toLowerCase()
+    return !keyword || `${item.email} ${item.title}`.toLowerCase().includes(keyword)
+  })
+  const visibleUsage = usage.filter((item) => {
+    const keyword = query.trim().toLowerCase()
+    const hit = !keyword || `${item.email} ${item.model} ${item.kind}`.toLowerCase().includes(keyword)
+    return hit && (kind === 'all' || item.kind === kind) && (model === 'all' || item.model === model)
+  })
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead icon={<MessagesSquare size={22} />} title="会话与调用" desc="按用户、类型和模型查看最近会话与调用记录。" />
+      <section className="panel admin-card stack">
+        <div className="admin-tabs">
+          <button className={tab === 'conversations' ? 'active' : ''} type="button" onClick={() => { setTab('conversations'); notify('已切换到会话列表。') }}>会话记录</button>
+          <button className={tab === 'usage' ? 'active' : ''} type="button" onClick={() => { setTab('usage'); notify('已切换到调用记录。') }}>调用记录</button>
+        </div>
+        <div className="admin-toolbar">
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'conversations' ? '搜索用户或会话标题' : '搜索用户、模型或类型'} />
+          {tab === 'usage' && (
+            <>
+              <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="all">全部类型</option>
+                {Object.entries(KIND_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                <option value="all">全部模型</option>
+                {models.map((item) => <option key={item} value={item}>{item}</option>)}
+              </select>
+            </>
+          )}
+        </div>
+        {tab === 'conversations' ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead><tr><th>ID</th><th>用户</th><th>标题</th><th>创建时间</th></tr></thead>
+              <tbody>
+                {visibleConversations.length === 0 && <EmptyRow cols={4} text="没有匹配的会话" />}
+                {visibleConversations.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.id}</td>
+                    <td>{item.email}</td>
+                    <td>{item.title}</td>
+                    <td>{formatTime(item.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>用户</th>
+                  <th>类型</th>
+                  <th>模型</th>
+                  <th>输入 token</th>
+                  <th>输出 token</th>
+                  <th>费用</th>
+                  <th>耗时</th>
+                  <th>时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleUsage.length === 0 && <EmptyRow cols={9} text="没有匹配的调用" />}
+                {visibleUsage.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.id}</td>
+                    <td>{item.email}</td>
+                    <td><span className="status-pill">{KIND_LABEL[item.kind] || item.kind}</span></td>
+                    <td>{item.model}</td>
+                    <td>{item.prompt_tokens}</td>
+                    <td>{item.completion_tokens}</td>
+                    <td>{item.cost.toFixed(6)}</td>
+                    <td>{item.latency_ms} ms</td>
+                    <td>{formatTime(item.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="muted">{tab === 'conversations' ? `共 ${visibleConversations.length} 条会话` : `共 ${visibleUsage.length} 条调用`}</p>
+      </section>
+    </div>
+  )
+}
+
+function OpsPage() {
+  const [runs, setRuns] = useState<AgentRun[]>([])
+  const [badCases, setBadCases] = useState<BadCase[]>([])
+  const [feedback, setFeedback] = useState<FeedbackItem[]>([])
+  useEffect(() => {
+    api.adminAgentRuns().then(setRuns).catch(() => undefined)
+    api.adminBadCases().then(setBadCases).catch(() => undefined)
+    api.adminFeedback().then(setFeedback).catch(() => undefined)
+  }, [])
+  return (
+    <div className="admin-page">
+      <PageHead icon={<Activity size={22} />} title="Agent / 坏例 / 反馈" desc="查看任务执行、坏例和问答反馈。" />
+      <section className="panel admin-card stack">
+        <h2>Agent 记录</h2>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>状态</th><th>目标</th></tr></thead>
+            <tbody>
+              {runs.length === 0 && <EmptyRow cols={2} text="暂无记录" />}
+              {runs.map((item) => <tr key={item.id}><td>{item.status}</td><td>{item.goal}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="panel admin-card stack">
+        <h2>坏例</h2>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>类型</th><th>问题</th><th>备注</th></tr></thead>
+            <tbody>
+              {badCases.length === 0 && <EmptyRow cols={3} text="暂无坏例" />}
+              {badCases.map((item) => <tr key={item.id}><td>{item.kind}</td><td>{item.question}</td><td>{item.note}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="panel admin-card stack">
+        <h2>问答反馈</h2>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>评价</th><th>问题</th></tr></thead>
+            <tbody>
+              {feedback.length === 0 && <EmptyRow cols={2} text="暂无反馈" />}
+              {feedback.map((item) => <tr key={item.id}><td>{item.rating}</td><td>{item.question}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function AnnouncePage() {
+  const [items, setItems] = useState<Announcement[]>([])
+  const [title, setTitle] = useState('')
+  const [content, setContent] = useState('')
+  const [toast, setToast] = useState('')
+  async function refresh() { setItems(await api.adminAnnouncements()) }
+  useEffect(() => { refresh().catch(() => undefined) }, [])
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone="ok" />
+      <PageHead icon={<Megaphone size={22} />} title="公告" desc="发布前台可见的公告。" />
+      <section className="panel admin-card stack">
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="标题" />
+        <textarea value={content} onChange={(e) => setContent(e.target.value)} placeholder="内容" />
+        <button className="btn" onClick={async () => {
+          await api.createAnnouncement({ title, content, published: true })
+          setTitle('')
+          setContent('')
+          await refresh()
+          setToast('公告已发布。')
+        }}>发布公告</button>
+      </section>
+      <section className="panel admin-card">
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>标题</th><th>内容</th></tr></thead>
+            <tbody>
+              {items.length === 0 && <EmptyRow cols={2} text="暂无公告" />}
+              {items.map((item) => <tr key={item.id}><td>{item.title}</td><td>{item.content}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+export function AdminApp({ user }: { user: UserInfo }) {
+  const path = useLocation().pathname
+  let page: ReactNode = <Denied code="admin.overview" />
+  if (path.startsWith('/admin/settings')) page = can(user, 'admin.settings') ? <SettingsPage /> : <Denied code="admin.settings" />
+  else if (path.startsWith('/admin/knowledge')) page = can(user, 'admin.knowledge') ? <KnowledgeAdminPage /> : <Denied code="admin.knowledge" />
+  else if (path.startsWith('/admin/users')) page = can(user, 'admin.users') ? <UsersPage /> : <Denied code="admin.users" />
+  else if (path.startsWith('/admin/roles')) page = can(user, 'admin.roles') ? <RolesPage /> : <Denied code="admin.roles" />
+  else if (path.startsWith('/admin/audit')) page = can(user, 'admin.audit') ? <AuditPage /> : <Denied code="admin.audit" />
+  else if (path.startsWith('/admin/ops')) page = can(user, 'admin.ops') ? <OpsPage /> : <Denied code="admin.ops" />
+  else if (path.startsWith('/admin/announce')) page = can(user, 'admin.announce') ? <AnnouncePage /> : <Denied code="admin.announce" />
+  else if (can(user, 'admin.overview')) page = <OverviewPage />
+  else if (can(user, 'admin.knowledge')) page = <KnowledgeAdminPage />
+  else if (can(user, 'admin.ops')) page = <OpsPage />
+  return <AdminShell user={user}>{page}</AdminShell>
+}

@@ -1,0 +1,275 @@
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=72)
+
+
+class UserOut(BaseModel):
+    id: int
+    email: EmailStr
+    role: str = "user"
+    status: str = "active"
+    permissions: list[str] = []
+
+    model_config = {"from_attributes": True}
+
+
+class UserAdminUpdate(BaseModel):
+    role: str | None = None
+    status: Literal["active", "disabled"] | None = None
+
+
+class RoleIn(BaseModel):
+    code: str = Field(min_length=2, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+    permissions: list[str] = []
+
+
+class RoleOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    description: str
+    builtin: bool
+    permissions: list[str] = []
+
+
+class PermissionOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    group_name: str
+
+    model_config = {"from_attributes": True}
+
+
+class ConversationCreate(BaseModel):
+    title: str = "新对话"
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+class ConversationOut(BaseModel):
+    id: int
+    title: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class MessageOut(BaseModel):
+    id: int
+    role: str
+    content: str
+    prompt_tokens: int
+    completion_tokens: int
+    cost: float
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ChatRequest(BaseModel):
+    conversation_id: int | None = None
+    content: str = Field(min_length=1, max_length=8000)
+    retry: bool = False
+    mode: Literal["general", "knowledge"] = "general"
+    model: str | None = None
+    document_id: int | None = None
+
+
+class ExtractRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+
+
+class ExtractResult(BaseModel):
+    title: str
+    summary: str
+    tags: list[str]
+    action_items: list[str]
+
+
+class DocumentOut(BaseModel):
+    id: int
+    filename: str
+    content_type: str
+    status: str
+    char_count: int
+    created_at: datetime
+    scope: str = "personal"
+    category: str = "未分类"
+    user_id: int | None = None
+    owner_email: str | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class ChunkOut(BaseModel):
+    id: int
+    document_id: int
+    chunk_index: int
+    content: str
+    filename: str | None = None
+    score: float | None = None
+
+
+class RagAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    document_id: int | None = None
+    model: str | None = None
+
+
+class Citation(BaseModel):
+    chunk_id: int
+    document_id: int
+    filename: str
+    chunk_index: int
+    quote: str
+    score: float
+
+
+class RagAskResponse(BaseModel):
+    answer: str
+    refused: bool
+    citations: list[Citation]
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost: float = 0
+
+
+class BadCaseCreate(BaseModel):
+    kind: Literal["chunk", "retrieve", "generate"]
+    question: str
+    note: str = ""
+
+
+class BadCaseOut(BaseModel):
+    id: int
+    kind: str
+    question: str
+    note: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AgentStartRequest(BaseModel):
+    goal: str = Field(min_length=1, max_length=4000)
+
+
+class AgentApprovalRequest(BaseModel):
+    approved: bool
+
+
+class AgentStepOut(BaseModel):
+    id: int
+    step_index: int
+    kind: str
+    payload: dict[str, Any]
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AgentRunOut(BaseModel):
+    id: int
+    goal: str
+    status: str
+    result: str
+    created_at: datetime
+    steps: list[AgentStepOut] = []
+
+    model_config = {"from_attributes": True}
+
+
+class TodoOut(BaseModel):
+    id: int
+    title: str
+    status: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class UsageSummary(BaseModel):
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+    cost: float
+    avg_latency_ms: float
+
+
+class EvalRunOut(BaseModel):
+    id: int
+    score: float
+    total: int
+    passed: int
+    details: dict[str, Any]
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class SettingsUpdate(BaseModel):
+    llm_api_key: str = ""
+    clear_api_key: bool = False
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_models: list[str] = []
+    llm_model_catalog: list[dict] = []
+    llm_timeout_seconds: float | None = None
+    llm_input_price_per_million: float | None = None
+    llm_output_price_per_million: float | None = None
+    rag_top_k: int | None = None
+    rag_min_score: float | None = None
+    agent_max_steps: int | None = None
+    system_prompt: str = ""
+    site_name: str = ""
+
+
+class AnnouncementIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=4000)
+    published: bool = True
+
+
+class AnnouncementOut(BaseModel):
+    id: int
+    title: str
+    content: str
+    published: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class FeedbackCreate(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(min_length=1, max_length=8000)
+    rating: Literal["up", "down"]
+    note: str = ""
+
+
+class FeedbackOut(BaseModel):
+    id: int
+    user_id: int
+    question: str
+    answer: str
+    rating: str
+    note: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
