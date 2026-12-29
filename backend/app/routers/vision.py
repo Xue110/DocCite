@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import date, datetime, time as dt_time, timedelta
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,14 +93,14 @@ async def upload_vision_image(
         raise HTTPException(status_code=400, detail="图片不能超过 10MB")
     if not oss_ready():
         await _log_event(db, user.id, "upload", "error", 0, "oss", detail="对象存储未配置")
-        raise HTTPException(status_code=400, detail="对象存储未配置，请在后台「图片存储」填写 OSS 凭证")
+        raise HTTPException(status_code=400, detail="图片上传服务暂不可用，请联系管理员")
 
     started = time.perf_counter()
     try:
         uploaded = await upload_image(content, original, file.content_type or "")
     except Exception as exc:  # noqa: BLE001 - 统一记录监测日志
         await _log_event(db, user.id, "upload", "error", int((time.perf_counter() - started) * 1000), "oss", detail=str(exc))
-        raise HTTPException(status_code=502, detail=f"图片上传到 OSS 失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail="图片上传失败，请稍后重试") from exc
     await _log_event(db, user.id, "upload", "ok", int((time.perf_counter() - started) * 1000), "oss", detail=uploaded["key"])
     return {
         "id": uuid.uuid4().hex,
@@ -121,7 +122,7 @@ async def detect_image(
     if detect_type not in DETECT_TYPE_MAP:
         raise HTTPException(status_code=400, detail="不支持的识别类型")
     if not oss_ready():
-        raise HTTPException(status_code=400, detail="对象存储未配置，无法读取图片，请先在后台填写 OSS 凭证")
+        raise HTTPException(status_code=400, detail="图片识别服务暂不可用，请联系管理员")
     _validate_image_url(payload.image_url)
 
     started = time.perf_counter()
@@ -132,7 +133,7 @@ async def detect_image(
     except Exception as exc:  # noqa: BLE001 - 真实调用失败不降级
         latency = int((time.perf_counter() - started) * 1000)
         await _log_event(db, user.id, "detect", "error", latency, engine, capabilities["vision_model"], str(exc))
-        raise HTTPException(status_code=502, detail=f"识别失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail="图片识别失败，请稍后重试") from exc
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     record = VisionRecord(
@@ -167,26 +168,71 @@ async def detect_image(
     }
 
 
+def _parse_day(value: str | None, end: bool = False) -> datetime | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        day = date.fromisoformat(text[:10])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="日期格式应为 YYYY-MM-DD") from exc
+    start = datetime.combine(day, dt_time.min)
+    return start + timedelta(days=1) if end else start
+
+
+def _record_payload(item: VisionRecord) -> dict:
+    return {
+        "id": item.id,
+        "image_url": item.image_url,
+        "detect_type": item.detect_type,
+        "engine": item.engine,
+        "items": (item.result or {}).get("items") or [],
+        "created_at": item.created_at.isoformat() if item.created_at else "",
+    }
+
+
 @router.get("/history")
 async def vision_history(
+    detect_type: str | None = Query(default=None),
+    keyword: str | None = Query(default=None),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=200),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     await _require_vision(user, db)
-    result = await db.execute(
-        select(VisionRecord).where(VisionRecord.user_id == user.id).order_by(VisionRecord.id.desc()).limit(30)
-    )
-    return [
-        {
-            "id": item.id,
-            "image_url": item.image_url,
-            "detect_type": item.detect_type,
-            "engine": item.engine,
-            "items": (item.result or {}).get("items") or [],
-            "created_at": item.created_at.isoformat() if item.created_at else "",
-        }
-        for item in result.scalars()
-    ]
+    stmt = select(VisionRecord).where(VisionRecord.user_id == user.id)
+    code = (detect_type or "").strip().upper()
+    if code:
+        if code not in DETECT_TYPE_MAP:
+            raise HTTPException(status_code=400, detail="不支持的识别类型")
+        stmt = stmt.where(VisionRecord.detect_type == code)
+    start_at = _parse_day(start_date)
+    end_at = _parse_day(end_date, end=True)
+    if start_at and end_at and start_at >= end_at:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    if start_at:
+        stmt = stmt.where(VisionRecord.created_at >= start_at)
+    if end_at:
+        stmt = stmt.where(VisionRecord.created_at < end_at)
+    result = await db.execute(stmt.order_by(VisionRecord.id.desc()))
+    rows = list(result.scalars())
+
+    needle = (keyword or "").strip().lower()
+    if needle:
+        def matches(item: VisionRecord) -> bool:
+            if needle in (item.filename or "").lower():
+                return True
+            if needle in DETECT_TYPE_MAP.get(item.detect_type, {}).get("name", "").lower():
+                return True
+            for row in (item.result or {}).get("items") or []:
+                if isinstance(row, dict) and needle in str(row.get("name") or "").lower():
+                    return True
+            return False
+
+        rows = [item for item in rows if matches(item)]
+    return [_record_payload(item) for item in rows[:limit]]
 
 
 @router.delete("/history/{record_id}")

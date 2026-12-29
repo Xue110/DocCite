@@ -2006,3 +2006,44 @@ label:not(.dropzone):not(.search-box):not(.file-pick):not(.admin-check):not(.adm
   .vision-baike-body { flex-direction: column; }
   .vision-baike-cover, .vision-baike-cover-fallback { width: 100%; height: 132px; }
 }
+
+/* ==========================================================================
+   识别历史页（列表 + 筛选表格）
+   ========================================================================== */
+
+.vision-more-link { display: inline-flex; align-items: center; gap: 1px; font-size: 12px; font-weight: 600; color: var(--brand-600); text-decoration: none; white-space: nowrap; }
+.vision-more-link:hover { text-decoration: underline; }
+.vision-history-page .btn.secondary { min-height: 36px; padding: 0 13px; font-size: 12.5px; }
+
+.vision-history-filters { display: grid; grid-template-columns: minmax(210px, 1.5fr) repeat(3, minmax(140px, 0.8fr)) auto; gap: 12px; align-items: end; margin-bottom: 4px; }
+.vision-filter-field { display: grid; gap: 6px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--ink-600); }
+.vision-filter-field > span { padding-left: 2px; }
+.vision-filter-input { position: relative; }
+.vision-filter-input svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-400); pointer-events: none; }
+.vision-filter-input input { padding-left: 34px; }
+.vision-filter-actions { display: flex; align-items: center; gap: 8px; }
+.vision-filter-actions .btn { min-height: 40px; padding: 0 14px; font-size: 13px; }
+
+.vision-history-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 14px 2px 8px; font-size: 12px; }
+.vision-history-table { min-width: 720px; }
+.vision-history-table th:first-child, .vision-history-table td:first-child { width: 76px; }
+.vision-history-table td.admin-empty { text-align: center; color: var(--ink-500); }
+.vision-history-table td.admin-empty svg { vertical-align: -2px; margin-right: 4px; }
+.vision-history-thumb { display: block; width: 52px; height: 52px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); }
+.vision-history-name { display: block; font-size: 13.5px; color: var(--ink-900); }
+.vision-history-sub { display: block; margin-top: 2px; font-size: 11.5px; color: var(--ink-400); }
+.vision-history-time { white-space: nowrap; color: var(--ink-600); font-size: 12.5px; }
+.vision-history-view { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--brand-600); text-decoration: none; white-space: nowrap; }
+.vision-history-view:hover { text-decoration: underline; }
+.vision-history-pagination { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 14px; font-size: 12.5px; color: var(--ink-600); }
+.vision-history-pagination .btn { min-height: 34px; padding: 0 12px; font-size: 12.5px; }
+
+@media (max-width: 1180px) {
+  .vision-history-filters { grid-template-columns: 1fr 1fr; }
+  .vision-filter-actions { grid-column: 1 / -1; }
+}
+
+@media (max-width: 640px) {
+  .vision-history-filters { grid-template-columns: 1fr; }
+  .vision-history-page .vision-banner-side { align-items: flex-start; }
+}

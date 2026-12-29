@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 import { AdminApp } from './admin'
 import VisionPage from './Vision'
+import VisionHistoryPage from './VisionHistory'
 import { Markdown } from './Markdown'
 import { References } from './References'
 import {
@@ -68,6 +69,10 @@ function formatAnswerTime(latencyMs: number) {
   const seconds = Math.max(0, latencyMs) / 1000
   if (seconds < 60) return `回答用时 ${seconds.toFixed(1)}s`
   return `回答用时 ${(seconds / 60).toFixed(1)}m`
+}
+
+function formatSeconds(latencyMs: number) {
+  return `${(Math.round(Math.max(0, latencyMs) / 100) / 10).toFixed(1)}s`
 }
 
 const META_STORAGE_KEY = 'doccite_chat_message_meta'
@@ -418,7 +423,7 @@ function ChatPage() {
       setImageName(uploaded.filename)
       setVisionResult(null)
       setVisionPanel(true)
-      showNotice('图片已上传到对象存储')
+      showNotice('图片上传成功')
     } catch (err) {
       setVisionError(err instanceof Error ? err.message : '图片上传失败')
     } finally {
@@ -434,7 +439,7 @@ function ChatPage() {
       const data = await api.detectVision({ image_url: imageUrl, detect_type: detectType })
       setVisionResult(data)
       setVisionHistory(await api.visionHistory())
-      showNotice(`识别完成 · ${data.engine} · ${data.items.length} 条结果`)
+      showNotice(`识别完成 · ${data.items.length} 条结果`)
     } catch (err) {
       setVisionError(err instanceof Error ? err.message : '识别失败')
     } finally {
@@ -743,10 +748,10 @@ function ChatPage() {
             {visionPanel && (
               <div className="chat-vision-panel">
                 {visionConfig && !visionConfig.oss_ready && (
-                  <p className="vision-notice">对象存储未配置，请在后台「图片存储」填写 OSS 凭证后再上传图片。</p>
+                  <p className="vision-notice">图片上传服务暂不可用，暂时无法上传图片，请联系管理员。</p>
                 )}
                 {visionConfig?.active_engine === 'unconfigured' && (
-                  <p className="vision-notice">真实识别引擎未就绪：请在后台配置百度视觉密钥或可用的视觉模型，配置前不会产生识别结果。</p>
+                  <p className="vision-notice">图片识别服务暂不可用，暂时无法识别图片，请联系管理员。</p>
                 )}
                 <div className="vision-types">
                   {(visionConfig?.types || []).map((item) => (
@@ -754,7 +759,6 @@ function ChatPage() {
                       type="button"
                       key={item.code}
                       className={`vision-type-pill ${detectType === item.code ? 'active' : ''}`}
-                      title={item.desc}
                       onClick={() => setDetectType(item.code)}
                     >{item.name}</button>
                   ))}
@@ -783,7 +787,7 @@ function ChatPage() {
                     }}
                   />
                   {uploading ? (
-                    <span className="vision-drop-hint"><LoaderCircle size={22} className="spin" /><strong>正在上传到对象存储...</strong></span>
+                    <span className="vision-drop-hint"><LoaderCircle size={22} className="spin" /><strong>正在上传图片...</strong></span>
                   ) : imageUrl ? (
                     <img className="chat-vision-preview" src={imageUrl} alt="图片预览" />
                   ) : (
@@ -797,7 +801,7 @@ function ChatPage() {
                     disabled={!imageUrl || detecting || visionConfig?.active_engine === 'unconfigured'}
                     onClick={() => void runDetect()}
                   ><Zap size={14} />{detecting ? '识别中...' : '识别图片'}</button>
-                  {visionResult && <span className="muted">引擎 {visionResult.engine} · {visionResult.latency_ms}ms</span>}
+                  {visionResult && visionResult.latency_ms > 0 && <span className="muted">耗时 {formatSeconds(visionResult.latency_ms)}</span>}
                   <button className="text-link" type="button" onClick={() => setVisionPanel(false)}>收起</button>
                 </div>
                 {visionError && <p className="danger">{visionError}</p>}
@@ -826,7 +830,7 @@ function ChatPage() {
                         <div className="vision-history-item" key={item.id}>
                           <button type="button" onClick={() => restoreRecord(item)}>
                             <img src={item.image_url} alt="" />
-                            <span><strong>{item.items[0]?.name || item.detect_type}</strong><small>{item.engine} · {item.created_at.slice(5, 16).replace('T', ' ')}</small></span>
+                            <span><strong>{item.items[0]?.name || item.detect_type}</strong><small>{item.created_at.slice(5, 16).replace('T', ' ')}</small></span>
                           </button>
                           <button className="icon-btn" type="button" title="删除记录" onClick={async () => {
                             try {
@@ -1396,6 +1400,7 @@ export default function App() {
       <Route path="/home" element={<Private><HomePage /></Private>} />
       <Route path="/chat" element={<Private><ChatPage /></Private>} />
       <Route path="/vision" element={<Private><VisionPage /></Private>} />
+      <Route path="/vision/history" element={<Private><VisionHistoryPage /></Private>} />
       <Route path="/knowledge" element={<Private><KnowledgePage /></Private>} />
       <Route path="/docs" element={<Private><DocsPage /></Private>} />
       <Route path="/agent" element={<Private><AgentPage /></Private>} />

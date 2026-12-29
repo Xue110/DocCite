@@ -140,7 +140,14 @@ export const api = {
   },
   detectVision: (payload: { image_url: string; detect_type: string }) =>
     request<VisionResult>('/api/vision/detect', { method: 'POST', body: JSON.stringify(payload) }),
-  visionHistory: () => request<VisionRecordItem[]>('/api/vision/history'),
+  visionHistory: (params: { detect_type?: string; keyword?: string; start_date?: string; end_date?: string; limit?: number } = {}) => {
+    const search = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && String(value).trim() !== '') search.set(key, String(value).trim())
+    })
+    const query = search.toString()
+    return request<VisionRecordItem[]>(`/api/vision/history${query ? `?${query}` : ''}`)
+  },
   deleteVisionRecord: (id: number) =>
     request<{ ok: boolean }>(`/api/vision/history/${id}`, { method: 'DELETE' }),
 }

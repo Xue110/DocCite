@@ -212,11 +212,11 @@ async def chat_stream(
             try:
                 vision_data_uri = await image_uri_for_model(image_url)
             except Exception as exc:  # noqa: BLE001
-                raise HTTPException(status_code=502, detail=f"读取图片失败：{exc}") from exc
+                raise HTTPException(status_code=502, detail="图片读取失败，请重新上传图片") from exc
         elif not recognition_context:
             raise HTTPException(
                 status_code=400,
-                detail="当前账号没有可用的视觉模型，请先点击「识别图片」获得识别结果，或在后台配置视觉模型",
+                detail="当前暂无可用图片问答服务，请先点击「识别图片」获得识别结果后再提问",
             )
         chosen_model = chat_model
     if image_url or recognition_context:

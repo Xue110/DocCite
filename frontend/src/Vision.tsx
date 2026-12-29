@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import {
   BookOpen,
   Camera,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
   ImagePlus,
   Layers,
@@ -40,12 +41,14 @@ function errorText(error: unknown, fallback: string) {
 }
 
 function engineLabel(config: VisionConfig | null) {
-  if (!config) return '正在检测识别引擎...'
-  if (config.active_engine === 'baidu') return '百度视觉引擎'
-  if (config.active_engine === 'llm') {
-    return config.vision_model ? `视觉模型 · ${config.vision_model}` : '视觉模型'
-  }
-  return '识别引擎未配置'
+  if (!config) return '正在加载...'
+  if (config.active_engine === 'unconfigured') return '识别服务暂不可用'
+  return '识别服务已就绪'
+}
+
+function secondsText(ms: number) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  return `${(Math.round(ms / 100) / 10).toFixed(1)}s`
 }
 
 function boxStyle(
@@ -125,6 +128,8 @@ function BaikeCover({ src, alt }: { src: string; alt: string }) {
 }
 
 export default function VisionPage() {
+  const location = useLocation()
+  const [initialRecordId] = useState<number | undefined>(() => (location.state as { recordId?: number } | null)?.recordId)
   const [config, setConfig] = useState<VisionConfig | null>(null)
   const [detectType, setDetectType] = useState('ADVANCED_GENERAL')
   const [imageUrl, setImageUrl] = useState('')
@@ -154,6 +159,27 @@ export default function VisionPage() {
         if (cfg.types.length && !cfg.types.some((item) => item.code === 'ADVANCED_GENERAL')) {
           setDetectType(cfg.types[0].code)
         }
+        if (initialRecordId) {
+          const target = rows.find((row) => row.id === initialRecordId)
+          if (target) {
+            setImageUrl(target.image_url)
+            setImageName(decodeURIComponent(target.image_url.split('/').pop()?.split('?')[0] || ''))
+            setImageSize(0)
+            setNatural({ width: 0, height: 0 })
+            setDetectType(target.detect_type)
+            setResult({
+              id: target.id,
+              image_url: target.image_url,
+              detect_type: target.detect_type,
+              engine: target.engine,
+              items: target.items,
+              log_id: '',
+              latency_ms: 0,
+              created_at: target.created_at,
+            })
+            setRestored(true)
+          }
+        }
       })
       .catch((err) => {
         if (alive) setError(errorText(err, '视觉助手加载失败'))
@@ -164,11 +190,12 @@ export default function VisionPage() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [initialRecordId])
 
   const busy = uploading || detecting
   const uploadDisabled = busy || !config || !config.oss_ready
   const selectedType = config?.types.find((item) => item.code === detectType)
+  const recentHistory = history.slice(0, 5)
   const detectDisabled = !imageUrl || busy || !config || config.active_engine === 'unconfigured'
 
   function toggleBaike(key: string) {
@@ -184,7 +211,7 @@ export default function VisionPage() {
     if (uploading || detecting) return
     if (!config) return
     if (!config.oss_ready) {
-      setError('对象存储未配置：请先由管理员在后台「图片存储」填写 OSS 凭证')
+      setError('图片上传服务暂不可用，请联系管理员')
       return
     }
     if (!isImageFile(file)) {
@@ -358,13 +385,13 @@ export default function VisionPage() {
             </div>
 
             {config && !config.oss_ready && (
-              <p className="vision-notice">对象存储未配置：请先由管理员在后台「图片存储」填写 OSS 凭证，配置前无法上传图片。</p>
+              <p className="vision-notice">图片上传服务暂不可用，暂时无法上传图片，请联系管理员。</p>
             )}
             {config?.active_engine === 'unconfigured' && (
-              <p className="vision-notice">真实识别引擎未就绪：请在后台「视觉识别服务」配置百度视觉密钥或可用的视觉模型；系统不会返回演示结果。</p>
+              <p className="vision-notice">图片识别服务暂不可用，暂时无法识别图片，请联系管理员。</p>
             )}
             {loading && (
-              <p className="muted vision-loading-line"><LoaderCircle size={14} className="spin" />正在读取识别引擎配置...</p>
+              <p className="muted vision-loading-line"><LoaderCircle size={14} className="spin" />正在加载...</p>
             )}
 
             <div className="vision-types" role="group" aria-label="识别类型">
@@ -373,14 +400,12 @@ export default function VisionPage() {
                   type="button"
                   key={item.code}
                   className={`vision-type-pill ${detectType === item.code ? 'active' : ''}`}
-                  title={item.desc}
                   disabled={busy}
                   aria-pressed={detectType === item.code}
                   onClick={() => selectType(item.code)}
                 >{item.name}</button>
               ))}
             </div>
-            {selectedType && <p className="vision-type-desc muted">{selectedType.desc}</p>}
 
             <div
               className={`vision-dropzone ${dragging ? 'dragging' : ''} ${imageUrl ? 'has-image' : ''} ${busy ? 'busy' : ''} ${uploadDisabled ? 'disabled' : ''}`}
@@ -416,8 +441,8 @@ export default function VisionPage() {
               {uploading ? (
                 <span className="vision-drop-hint">
                   <LoaderCircle size={24} className="spin" />
-                  <strong>正在上传到对象存储...</strong>
-                  <span>图片将保存到 OSS，不会使用本地存储</span>
+                  <strong>正在上传图片...</strong>
+                  <span>上传完成后即可开始识别</span>
                 </span>
               ) : imageUrl ? (
                 <div className="vision-canvas">
@@ -471,7 +496,7 @@ export default function VisionPage() {
                   <X size={14} />清除
                 </button>
               )}
-              {detecting && <span className="vision-toolbar-meta muted">正在调用真实视觉引擎</span>}
+              {detecting && <span className="vision-toolbar-meta muted">正在识别，请稍候</span>}
             </div>
             {imageName && (
               <p className="vision-filename">
@@ -484,19 +509,19 @@ export default function VisionPage() {
           <section className="panel vision-panel">
             <div className="vision-panel-head">
               <h2><Layers size={16} />识别历史</h2>
-              <span className="vision-type-count">最近 {history.length} 条</span>
+              <Link className="vision-more-link" to="/vision/history">更多<ChevronRight size={14} /></Link>
             </div>
             {history.length === 0 ? (
               <p className="vision-empty muted">还没有识别记录，上传图片开始第一次检测。</p>
             ) : (
               <div className="vision-history-list">
-                {history.map((item) => (
+                {recentHistory.map((item) => (
                   <div className="vision-history-item" key={item.id}>
                     <button type="button" onClick={() => restoreRecord(item)}>
                       <img src={item.image_url} alt="" />
                       <span>
                         <strong>{item.items[0]?.name || item.detect_type}</strong>
-                        <small>{item.engine} · {item.created_at.slice(5, 16).replace('T', ' ')} · {item.items.length} 条</small>
+                        <small>{item.created_at.slice(5, 16).replace('T', ' ')} · {item.items.length} 条</small>
                       </span>
                     </button>
                     <button
@@ -522,7 +547,7 @@ export default function VisionPage() {
               <h2><Camera size={16} />识别结果</h2>
               {result && (
                 <span className="vision-result-meta">
-                  {result.engine} · {result.latency_ms > 0 ? `${result.latency_ms}ms` : '历史记录'}
+                  {result.latency_ms > 0 ? `耗时 ${secondsText(result.latency_ms)}` : '历史记录'}
                 </span>
               )}
             </div>
@@ -531,7 +556,7 @@ export default function VisionPage() {
               <div className="vision-empty vision-loading">
                 <LoaderCircle size={26} className="spin" />
                 <strong>正在识别图片...</strong>
-                <p>正在调用所选识别类型对应的真实视觉引擎。</p>
+                <p>正在分析图片内容，请稍候。</p>
               </div>
             ) : result ? (
               result.items.length === 0 ? (
