@@ -89,10 +89,46 @@ async def migrate_schema() -> None:
         "ALTER TABLE documents ADD COLUMN IF NOT EXISTS category VARCHAR(80) DEFAULT '未分类'",
         "ALTER TABLE documents ADD COLUMN IF NOT EXISTS content TEXT DEFAULT ''",
         "ALTER TABLE users ALTER COLUMN role TYPE VARCHAR(40)",
+        "ALTER TABLE todos ADD COLUMN IF NOT EXISTS assignee_id INTEGER",
+        "ALTER TABLE todos ADD COLUMN IF NOT EXISTS assignee_email VARCHAR(255) DEFAULT ''",
+        "ALTER TABLE todos ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ",
+        "ALTER TABLE todos ADD COLUMN IF NOT EXISTS due_notified BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE todos ADD COLUMN IF NOT EXISTS due_error TEXT DEFAULT ''",
+        "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS channel VARCHAR(20) DEFAULT 'email'",
     ]
     async with db.engine.begin() as conn:
         for statement in statements:
             await conn.execute(text(statement))
+
+
+MYSQL_COLUMNS = [
+    ("todos", "assignee_id", "ALTER TABLE todos ADD COLUMN assignee_id INT NULL"),
+    ("todos", "assignee_email", "ALTER TABLE todos ADD COLUMN assignee_email VARCHAR(255) NOT NULL DEFAULT ''"),
+    ("todos", "due_at", "ALTER TABLE todos ADD COLUMN due_at DATETIME NULL"),
+    ("todos", "due_notified", "ALTER TABLE todos ADD COLUMN due_notified TINYINT(1) NOT NULL DEFAULT 0"),
+    ("todos", "due_error", "ALTER TABLE todos ADD COLUMN due_error TEXT NULL"),
+    ("reminders", "channel", "ALTER TABLE reminders ADD COLUMN channel VARCHAR(20) NOT NULL DEFAULT 'email'"),
+    ("documents", "version", "ALTER TABLE documents ADD COLUMN version INT NOT NULL DEFAULT 1"),
+    ("documents", "updated_at", "ALTER TABLE documents ADD COLUMN updated_at DATETIME NULL"),
+    ("agent_runs", "parent_id", "ALTER TABLE agent_runs ADD COLUMN parent_id INT NULL"),
+]
+
+
+async def migrate_schema_mysql() -> None:
+    """MySQL 不支持 ADD COLUMN IF NOT EXISTS，这里逐列检查 information_schema 再补列。"""
+    if db.engine is None:
+        raise RuntimeError("数据库尚未初始化")
+    async with db.engine.begin() as conn:
+        for table, column, ddl in MYSQL_COLUMNS:
+            result = await conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM information_schema.columns "
+                    "WHERE table_schema = DATABASE() AND table_name = :table_name AND column_name = :column_name"
+                ),
+                {"table_name": table, "column_name": column},
+            )
+            if not result.scalar():
+                await conn.execute(text(ddl))
 
 
 async def prepare_schema() -> None:
@@ -105,6 +141,8 @@ async def prepare_schema() -> None:
     await create_tables()
     if dialect == "postgresql":
         await migrate_schema()
+    elif dialect in {"mysql", "mariadb"}:
+        await migrate_schema_mysql()
     if db.SessionLocal is None:
         raise RuntimeError("数据库尚未初始化")
     from app.seed import seed_system

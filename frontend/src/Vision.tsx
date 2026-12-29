@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from 'react'
+import { Button } from 'antd'
 import { Link, useLocation } from 'react-router-dom'
 import {
   BookOpen,
@@ -484,13 +485,13 @@ export default function VisionPage() {
             </div>
 
             <div className="vision-toolbar">
-              <button className="btn" type="button" disabled={detectDisabled} onClick={() => void runDetect()}>
+              <Button type="primary"  disabled={detectDisabled} onClick={() => void runDetect()}>
                 {detecting ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}
                 {detecting ? '识别中...' : '识别图片'}
-              </button>
-              <button className="btn secondary" type="button" disabled={uploadDisabled} onClick={openPicker}>
+              </Button>
+              <Button disabled={uploadDisabled} onClick={openPicker}>
                 <ImagePlus size={15} />{imageUrl ? '更换图片' : '选择图片'}
-              </button>
+              </Button>
               {imageUrl && (
                 <button className="text-link vision-clear" type="button" disabled={busy} onClick={clearImage}>
                   <X size={14} />清除
@@ -564,7 +565,7 @@ export default function VisionPage() {
                   <span className="vision-empty-icon"><Camera size={24} /></span>
                   <strong>没有检测到明确目标</strong>
                   <p>可以更换识别类型或图片后重新检测。</p>
-                  <button className="btn secondary" type="button" onClick={() => void runDetect()}><RotateCcw size={14} />重新识别</button>
+                  <Button onClick={() => void runDetect()}><RotateCcw size={14} />重新识别</Button>
                 </div>
               ) : (
                 <>

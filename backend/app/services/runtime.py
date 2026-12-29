@@ -9,6 +9,17 @@ from app.models import SystemSetting
 
 DEFAULT_PROMPT = "你是 DocCite 里的对话助手，回答简洁、可执行。请使用 Markdown 组织回答。"
 
+# 可按任务路由到便宜模型的任务类型（配置在后台「模型与密钥」里勾选）
+ECONOMY_TASK_LABELS: dict[str, str] = {
+    "extract": "结构化抽取",
+    "eval": "效果评测",
+    "automation": "周期任务",
+    "rag": "知识问答",
+    "chat": "智能问答",
+    "agent": "智能助手",
+}
+DEFAULT_ECONOMY_TASKS = ["extract", "eval", "automation"]
+
 
 @dataclass
 class RuntimeConfig:
@@ -18,11 +29,17 @@ class RuntimeConfig:
     llm_timeout_seconds: float
     llm_input_price_per_million: float
     llm_output_price_per_million: float
+    llm_cached_input_price_per_million: float
     rag_top_k: int
     rag_min_score: float
     agent_max_steps: int
     system_prompt: str
     site_name: str
+    llm_cheap_model: str = ""
+    llm_cheap_input_price_per_million: float = 1.0
+    llm_cheap_output_price_per_million: float = 2.0
+    llm_economy_tasks: list[str] = field(default_factory=list)
+    rag_hybrid_alpha: float = 0.65
     llm_models: list[str] = field(default_factory=list)
     llm_model_catalog: list[dict] = field(default_factory=list)
     vision_engine: str = "auto"
@@ -35,6 +52,13 @@ class RuntimeConfig:
     oss_endpoint: str = "oss-cn-shanghai.aliyuncs.com"
     oss_prefix: str = "vision"
     oss_custom_domain: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_security: str = "ssl"
+    webhook_url: str = ""
 
 
 _runtime: RuntimeConfig | None = None
@@ -51,6 +75,12 @@ def _from_env() -> RuntimeConfig:
         llm_timeout_seconds=settings.llm_timeout_seconds,
         llm_input_price_per_million=settings.llm_input_price_per_million,
         llm_output_price_per_million=settings.llm_output_price_per_million,
+        llm_cached_input_price_per_million=settings.llm_cached_input_price_per_million,
+        llm_cheap_model="",
+        llm_cheap_input_price_per_million=1.0,
+        llm_cheap_output_price_per_million=2.0,
+        llm_economy_tasks=list(DEFAULT_ECONOMY_TASKS),
+        rag_hybrid_alpha=0.65,
         rag_top_k=settings.rag_top_k,
         rag_min_score=settings.rag_min_score,
         agent_max_steps=settings.agent_max_steps,
@@ -66,6 +96,13 @@ def _from_env() -> RuntimeConfig:
         oss_endpoint=settings.oss_endpoint,
         oss_prefix=settings.oss_prefix,
         oss_custom_domain=settings.oss_custom_domain,
+        smtp_host=settings.smtp_host,
+        smtp_port=settings.smtp_port,
+        smtp_username=settings.smtp_username,
+        smtp_password=settings.smtp_password,
+        smtp_from=settings.smtp_from,
+        smtp_security=settings.smtp_security,
+        webhook_url=settings.webhook_url,
     )
 
 
@@ -174,12 +211,46 @@ def parse_models(raw: str, default: str) -> list[str]:
     return items or ([default] if default else [])
 
 
+def parse_task_list(raw: str | None, fallback: list[str]) -> list[str]:
+    if raw is None:
+        return list(fallback)
+    text = str(raw).strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+        if isinstance(data, list):
+            return [str(item).strip() for item in data if str(item).strip() in ECONOMY_TASK_LABELS]
+    except json.JSONDecodeError:
+        pass
+    return [item.strip() for item in text.split(",") if item.strip() in ECONOMY_TASK_LABELS]
+
+
 def resolve_model(requested: str | None = None) -> str:
     runtime = get_runtime()
     allowed = runtime.llm_models or ([runtime.llm_model] if runtime.llm_model else [])
     if requested and requested in allowed:
         return requested
     return runtime.llm_model
+
+
+def task_model(task: str, requested: str | None = None) -> str:
+    """按任务类型选模型：显式指定的优先；配置了便宜模型且该任务属于省钱任务时用便宜模型。"""
+    runtime = get_runtime()
+    allowed = runtime.llm_models or ([runtime.llm_model] if runtime.llm_model else [])
+    if requested and requested in allowed:
+        return requested
+    cheap = (runtime.llm_cheap_model or "").strip()
+    if cheap and task in runtime.llm_economy_tasks and cheap != runtime.llm_model:
+        if not allowed or cheap in allowed:
+            return cheap
+    return runtime.llm_model
+
+
+def is_cheap_model(model: str | None) -> bool:
+    runtime = get_runtime()
+    cheap = (runtime.llm_cheap_model or "").strip()
+    return bool(cheap and model == cheap and cheap != runtime.llm_model)
 
 
 def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
@@ -202,8 +273,22 @@ def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
         llm_timeout_seconds=float(values.get("llm_timeout_seconds") or base.llm_timeout_seconds),
         llm_input_price_per_million=float(values.get("llm_input_price_per_million") or base.llm_input_price_per_million),
         llm_output_price_per_million=float(values.get("llm_output_price_per_million") or base.llm_output_price_per_million),
+        llm_cached_input_price_per_million=(
+            float(values["llm_cached_input_price_per_million"])
+            if values.get("llm_cached_input_price_per_million") not in (None, "")
+            else base.llm_cached_input_price_per_million
+        ),
         rag_top_k=int(float(values.get("rag_top_k") or base.rag_top_k)),
         rag_min_score=float(values.get("rag_min_score") or base.rag_min_score),
+        rag_hybrid_alpha=float(values.get("rag_hybrid_alpha") if values.get("rag_hybrid_alpha") not in (None, "") else base.rag_hybrid_alpha),
+        llm_cheap_model=_pick(values, "llm_cheap_model", base.llm_cheap_model).strip(),
+        llm_cheap_input_price_per_million=float(
+            values.get("llm_cheap_input_price_per_million") or base.llm_cheap_input_price_per_million
+        ),
+        llm_cheap_output_price_per_million=float(
+            values.get("llm_cheap_output_price_per_million") or base.llm_cheap_output_price_per_million
+        ),
+        llm_economy_tasks=parse_task_list(values.get("llm_economy_tasks"), base.llm_economy_tasks),
         agent_max_steps=int(float(values.get("agent_max_steps") or base.agent_max_steps)),
         system_prompt=values.get("system_prompt") or base.system_prompt,
         site_name=values.get("site_name") or base.site_name,
@@ -217,6 +302,13 @@ def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
         oss_endpoint=_pick(values, "oss_endpoint", base.oss_endpoint) or base.oss_endpoint,
         oss_prefix=_pick(values, "oss_prefix", base.oss_prefix) or "vision",
         oss_custom_domain=_pick(values, "oss_custom_domain", base.oss_custom_domain),
+        smtp_host=_pick(values, "smtp_host", base.smtp_host),
+        smtp_port=int(float(values.get("smtp_port") or base.smtp_port)),
+        smtp_username=_pick(values, "smtp_username", base.smtp_username),
+        smtp_password=_pick(values, "smtp_password", base.smtp_password),
+        smtp_from=_pick(values, "smtp_from", base.smtp_from),
+        smtp_security=_pick(values, "smtp_security", base.smtp_security) or "ssl",
+        webhook_url=_pick(values, "webhook_url", base.webhook_url),
     )
     return _runtime
 
@@ -252,8 +344,14 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         "llm_timeout_seconds": str(current.llm_timeout_seconds),
         "llm_input_price_per_million": str(current.llm_input_price_per_million),
         "llm_output_price_per_million": str(current.llm_output_price_per_million),
+        "llm_cached_input_price_per_million": str(current.llm_cached_input_price_per_million),
         "rag_top_k": str(current.rag_top_k),
         "rag_min_score": str(current.rag_min_score),
+        "rag_hybrid_alpha": str(current.rag_hybrid_alpha),
+        "llm_cheap_model": current.llm_cheap_model,
+        "llm_cheap_input_price_per_million": str(current.llm_cheap_input_price_per_million),
+        "llm_cheap_output_price_per_million": str(current.llm_cheap_output_price_per_million),
+        "llm_economy_tasks": json.dumps(current.llm_economy_tasks, ensure_ascii=False),
         "agent_max_steps": str(current.agent_max_steps),
         "system_prompt": current.system_prompt,
         "site_name": current.site_name,
@@ -267,6 +365,13 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         "oss_endpoint": current.oss_endpoint,
         "oss_prefix": current.oss_prefix,
         "oss_custom_domain": current.oss_custom_domain,
+        "smtp_host": current.smtp_host,
+        "smtp_port": str(current.smtp_port),
+        "smtp_username": current.smtp_username,
+        "smtp_password": current.smtp_password,
+        "smtp_from": current.smtp_from,
+        "smtp_security": current.smtp_security,
+        "webhook_url": current.webhook_url,
     }
     SECRET_KEYS = {
         "llm_api_key",
@@ -274,6 +379,8 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         "baidu_vision_secret_key",
         "oss_access_key_id",
         "oss_access_key_secret",
+        "smtp_password",
+        "webhook_url",
     }
     CONTROL_KEYS = {"clear_api_key", "clear_vision_keys", "clear_storage_keys"}
     for key, value in payload.items():
@@ -316,8 +423,15 @@ def public_settings() -> dict:
         "llm_timeout_seconds": runtime.llm_timeout_seconds,
         "llm_input_price_per_million": runtime.llm_input_price_per_million,
         "llm_output_price_per_million": runtime.llm_output_price_per_million,
+        "llm_cached_input_price_per_million": runtime.llm_cached_input_price_per_million,
         "rag_top_k": runtime.rag_top_k,
         "rag_min_score": runtime.rag_min_score,
+        "rag_hybrid_alpha": runtime.rag_hybrid_alpha,
+        "llm_cheap_model": runtime.llm_cheap_model,
+        "llm_cheap_input_price_per_million": runtime.llm_cheap_input_price_per_million,
+        "llm_cheap_output_price_per_million": runtime.llm_cheap_output_price_per_million,
+        "llm_economy_tasks": runtime.llm_economy_tasks,
+        "economy_task_labels": ECONOMY_TASK_LABELS,
         "agent_max_steps": runtime.agent_max_steps,
         "system_prompt": runtime.system_prompt,
         "site_name": runtime.site_name,
@@ -339,4 +453,13 @@ def public_settings() -> dict:
             and runtime.oss_bucket.strip()
             and runtime.oss_endpoint.strip()
         ),
+        "smtp_host": runtime.smtp_host,
+        "smtp_port": runtime.smtp_port,
+        "smtp_username": runtime.smtp_username,
+        "smtp_password_masked": mask_secret(runtime.smtp_password),
+        "smtp_from": runtime.smtp_from,
+        "smtp_security": runtime.smtp_security,
+        "smtp_configured": bool(runtime.smtp_host.strip() and runtime.smtp_from.strip()),
+        "webhook_url_masked": mask_secret(runtime.webhook_url),
+        "webhook_configured": bool(runtime.webhook_url.strip()),
     }

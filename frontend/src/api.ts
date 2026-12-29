@@ -1,4 +1,43 @@
+import { message } from 'antd'
+
 const TOKEN_KEY = 'doccite_token'
+
+/** 把后端返回的错误体解析成可读明细：优先 detail 文本，其次校验错误列表，再退回原始文本。 */
+function describeErrorBody(status: number, body: string): string {
+  let detail = ''
+  if (body) {
+    try {
+      const data = JSON.parse(body)
+      const raw = data?.detail ?? data?.message ?? data?.error
+      if (typeof raw === 'string') {
+        detail = raw
+      } else if (Array.isArray(raw)) {
+        detail = raw
+          .map((item: { loc?: unknown[]; msg?: string } | string) => {
+            if (typeof item === 'string') return item
+            const loc = Array.isArray(item?.loc)
+              ? item.loc.filter((part) => part !== 'body').join('.')
+              : ''
+            return `${loc ? `${loc}：` : ''}${item?.msg ?? JSON.stringify(item)}`
+          })
+          .join('；')
+      } else if (raw) {
+        detail = JSON.stringify(raw)
+      } else if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+        detail = JSON.stringify(data)
+      }
+    } catch {
+      detail = body.trim().slice(0, 500)
+    }
+  }
+  const suffix = `（HTTP ${status}）`
+  return detail ? `${detail}${suffix}` : `服务器返回异常状态${suffix}`
+}
+
+/** 统一的错误提示：同一条错误只弹一次，避免并发请求同时失败时刷屏。 */
+function notifyError(text: string) {
+  message.error({ content: text, key: text, duration: 6 })
+}
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY) || ''
@@ -19,16 +58,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  const response = await fetch(path, { ...options, headers })
+  let response: Response
+  try {
+    response = await fetch(path, { ...options, headers })
+  } catch (err) {
+    const text = `无法连接后端服务：${err instanceof Error ? err.message : String(err)}`
+    notifyError(text)
+    throw new Error(text)
+  }
   if (!response.ok) {
-    let detail = `请求失败 (${response.status})`
-    try {
-      const data = await response.json()
-      detail = data.detail || detail
-    } catch {
-      /* ignore */
-    }
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    const body = await response.text().catch(() => '')
+    const text = describeErrorBody(response.status, body)
+    notifyError(text)
+    throw new Error(text)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -71,35 +113,84 @@ export const api = {
   documents: () => request<DocumentItem[]>('/api/knowledge/documents'),
   upload: (file: File, category = '个人资料') =>
     request<DocumentItem>('/api/knowledge/documents', { method: 'POST', body: uploadBody(file, category) }),
+  ingestUrl: (url: string, category = '网页资料') =>
+    request<DocumentItem>('/api/knowledge/documents/url', {
+      method: 'POST',
+      body: JSON.stringify({ url, category }),
+    }),
   chunks: (id: number) => request<ChunkItem[]>(`/api/knowledge/documents/${id}/chunks`),
   deleteDocument: (id: number) => request<{ ok: boolean }>(`/api/knowledge/documents/${id}`, { method: 'DELETE' }),
-  ask: (question: string, document_id?: number, model?: string) =>
+  ask: (question: string, document_id?: number, model?: string, retrieval_mode: 'hybrid' | 'semantic' | 'keyword' = 'hybrid') =>
     request<RagAnswer>('/api/knowledge/ask', {
       method: 'POST',
-      body: JSON.stringify({ question, document_id, model }),
+      body: JSON.stringify({ question, document_id, model, retrieval_mode }),
     }),
+  documentShares: (id: number) => request<DocumentShareItem[]>(`/api/knowledge/documents/${id}/shares`),
+  setDocumentShares: (id: number, emails: string[]) =>
+    request<DocumentShareItem[]>(`/api/knowledge/documents/${id}/shares`, {
+      method: 'POST',
+      body: JSON.stringify({ emails }),
+    }),
+  documentVersions: (id: number) => request<DocumentVersionItem[]>(`/api/knowledge/documents/${id}/versions`),
+  documentVersionContent: (id: number, version: number) =>
+    request<{ version: number; filename: string; content: string; note: string }>(
+      `/api/knowledge/documents/${id}/versions/${version}/content`,
+    ),
+  overwriteDocument: (id: number, payload: { content?: string; file?: File; note?: string }) => {
+    const body = new FormData()
+    if (payload.file) body.append('file', payload.file)
+    if (payload.content) body.append('content', payload.content)
+    if (payload.note) body.append('note', payload.note)
+    return request<DocumentItem>(`/api/knowledge/documents/${id}/overwrite`, { method: 'POST', body })
+  },
+  restoreVersion: (id: number, version: number) =>
+    request<DocumentItem>(`/api/knowledge/documents/${id}/versions/${version}/restore`, { method: 'POST' }),
   feedback: (payload: { question: string; answer: string; rating: 'up' | 'down'; note?: string }) =>
     request('/api/knowledge/feedback', { method: 'POST', body: JSON.stringify(payload) }),
   badCases: () => request<BadCase[]>('/api/knowledge/bad-cases'),
   addBadCase: (payload: { kind: string; question: string; note: string }) =>
     request<BadCase>('/api/knowledge/bad-cases', { method: 'POST', body: JSON.stringify(payload) }),
-  startAgent: (goal: string) =>
-    request<AgentRun>('/api/agent/runs', { method: 'POST', body: JSON.stringify({ goal }) }),
-  approve: (id: number, approved: boolean) =>
+  startAgent: (goal: string, parent_id?: number) =>
+    request<AgentRun>('/api/agent/runs', { method: 'POST', body: JSON.stringify({ goal, parent_id }) }),
+  approve: (id: number, approved: boolean, second_confirm = '') =>
     request<AgentRun>(`/api/agent/runs/${id}/approval`, {
       method: 'POST',
-      body: JSON.stringify({ approved }),
+      body: JSON.stringify({ approved, second_confirm }),
     }),
+  templates: () => request<TaskTemplateItem[]>('/api/agent/templates'),
+  saveTemplate: (payload: { title: string; goal: string }) =>
+    request<TaskTemplateItem>('/api/agent/templates', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteTemplate: (id: number) => request<{ ok: boolean }>(`/api/agent/templates/${id}`, { method: 'DELETE' }),
+  memories: () => request<MemoryItem[]>('/api/agent/memories'),
+  addMemory: (content: string) =>
+    request<MemoryItem>('/api/agent/memories', { method: 'POST', body: JSON.stringify({ content }) }),
+  deleteMemory: (id: number) => request<{ ok: boolean }>(`/api/agent/memories/${id}`, { method: 'DELETE' }),
+  contacts: () => request<ContactItem[]>('/api/agent/contacts'),
   todos: () => request<TodoItem[]>('/api/agent/todos'),
+  reminders: () => request<ReminderItem[]>('/api/agent/reminders'),
+  automations: () => request<AutomationItem[]>('/api/agent/automations'),
   usage: () => request<UsageSummary>('/api/usage'),
   runEvals: () => request<EvalRun>('/api/evals/run', { method: 'POST' }),
   latestEval: () => request<EvalRun | null>('/api/evals/latest'),
+  evalCases: () => request<EvalCaseItem[]>('/api/evals/cases'),
+  generateEvalCases: () => request<EvalCaseItem[]>('/api/evals/cases/generate', { method: 'POST' }),
+  deleteEvalCase: (id: number) => request<{ ok: boolean }>(`/api/evals/cases/${id}`, { method: 'DELETE' }),
   adminOverview: () => request<AdminOverview>('/api/admin/overview'),
   adminSettings: () => request<AdminSettings>('/api/admin/settings'),
   adminModels: () => request<{ models: string[]; current: string }>('/api/admin/settings/models'),
   saveSettings: (payload: Record<string, string | number | boolean | string[] | ModelCatalogItem[]>) =>
     request<AdminSettings>('/api/admin/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   testSettings: () => request<{ ok: boolean; mock_llm: boolean; model: string; preview: string; latency_ms: number }>('/api/admin/settings/test', { method: 'POST' }),
+  testEmail: (to: string) =>
+    request<{ ok: boolean; to: string }>('/api/admin/settings/test-email', {
+      method: 'POST',
+      body: JSON.stringify({ to }),
+    }),
+  testWebhook: (text = '') =>
+    request<{ ok: boolean }>('/api/admin/settings/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
   adminVisionStats: () => request<VisionStats>('/api/admin/vision/stats'),
   testVisionServices: () => request<VisionTestResult>('/api/admin/vision/test', { method: 'POST' }),
   saveVisionConfig: (payload: Record<string, string | boolean>) =>
@@ -188,7 +279,10 @@ export async function streamChat(
     signal,
   })
   if (!response.ok || !response.body) {
-    throw new Error('流式对话请求失败')
+    const body = await response.text().catch(() => '')
+    const text = describeErrorBody(response.status, body)
+    notifyError(text)
+    throw new Error(text)
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -310,7 +404,23 @@ export type DocumentItem = {
   category?: string
   owner_email?: string
   user_id?: number
+  version?: number
+  updated_at?: string | null
+  is_owner?: boolean
+  shared_with?: string[]
 }
+export type DocumentShareItem = { user_id: number; email: string }
+export type DocumentVersionItem = {
+  id: number
+  version: number
+  filename: string
+  char_count: number
+  note: string
+  created_at: string
+}
+export type TaskTemplateItem = { id: number; title: string; goal: string; created_at: string }
+export type MemoryItem = { id: number; content: string; created_at: string }
+export type EvalCaseItem = { id: number; type: string; question: string; expect_any: string[]; source: string; created_at: string }
 export type ChunkItem = { id: number; chunk_index: number; content: string; filename?: string }
 export type RagAnswer = {
   answer: string
@@ -324,9 +434,45 @@ export type AgentRun = {
   goal: string
   status: string
   result: string
+  parent_id?: number | null
   steps: { id: number; step_index: number; kind: string; payload: Record<string, unknown> }[]
 }
-export type TodoItem = { id: number; title: string; status: string }
+export type TodoItem = {
+  id: number
+  title: string
+  status: string
+  assignee_id?: number | null
+  assignee_email?: string
+  due_at?: string | null
+  due_notified?: boolean
+}
+export type ContactItem = { id: number; email: string }
+export type ReminderItem = {
+  id: number
+  title: string
+  content: string
+  to_email: string
+  remind_at: string
+  status: string
+  channel?: string
+  error: string
+  sent_at: string | null
+}
+export type AutomationItem = {
+  id: number
+  title: string
+  task: string
+  frequency: string
+  time_of_day: string
+  weekday: number | null
+  day_of_month: number | null
+  recipients: string
+  enabled: boolean
+  next_run_at: string | null
+  last_run_at: string | null
+  last_status: string
+  last_result: string
+}
 export type UsageSummary = {
   requests: number
   prompt_tokens: number
@@ -339,7 +485,7 @@ export type EvalRun = {
   score: number
   total: number
   passed: number
-  details: { cases: { id: string; type: string; passed: boolean; error?: string }[] }
+  details: { cases: { id: string; type: string; passed: boolean; error?: string }[]; generated_cases?: number }
 }
 export type StreamEvent =
   | { type: 'token'; content: string }
@@ -380,8 +526,15 @@ export type AdminSettings = {
   llm_timeout_seconds: number
   llm_input_price_per_million: number
   llm_output_price_per_million: number
+  llm_cached_input_price_per_million: number
+  llm_cheap_model: string
+  llm_cheap_input_price_per_million: number
+  llm_cheap_output_price_per_million: number
+  llm_economy_tasks: string[]
+  economy_task_labels: Record<string, string>
   rag_top_k: number
   rag_min_score: number
+  rag_hybrid_alpha: number
   agent_max_steps: number
   system_prompt: string
   site_name: string
@@ -398,6 +551,15 @@ export type AdminSettings = {
   oss_prefix: string
   oss_custom_domain: string
   oss_configured: boolean
+  smtp_host: string
+  smtp_port: number
+  smtp_username: string
+  smtp_password_masked: string
+  smtp_from: string
+  smtp_security: string
+  smtp_configured: boolean
+  webhook_url_masked: string
+  webhook_configured: boolean
 }
 export type AdminConversation = { id: number; title: string; email: string; created_at: string }
 export type AdminUsage = {

@@ -8,7 +8,7 @@ from app.services.runtime import DEFAULT_PROMPT
 
 HANDBOOK = """# DocCite 手册
 
-DocCite 的三个作品分别是：流式对话、带引用的知识库问答、受控 Agent 加评测。
+DocCite 的三个作品分别是：流式对话、带引用的知识库问答、智能助手加评测。
 
 API Key 只能放在服务端。前端页面不能保存模型密钥，否则密钥会暴露给浏览器。
 

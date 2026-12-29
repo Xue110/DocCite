@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.models import User, VisionEvent, VisionRecord
+from app.models import UsageLog, User, VisionEvent, VisionRecord
 from app.schemas import VisionDetectRequest
 from app.security import get_current_user
 from app.services.oss import oss_config, oss_ready, upload_image
@@ -136,6 +136,19 @@ async def detect_image(
         raise HTTPException(status_code=502, detail="图片识别失败，请稍后重试") from exc
 
     latency_ms = int((time.perf_counter() - started) * 1000)
+    usage = detected.pop("usage", None) if isinstance(detected, dict) else None
+    if usage:
+        db.add(
+            UsageLog(
+                user_id=user.id,
+                kind="vision",
+                model=str(usage.get("model") or ""),
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                cost=float(usage.get("cost") or 0),
+                latency_ms=int(usage.get("latency_ms") or latency_ms),
+            )
+        )
     record = VisionRecord(
         user_id=user.id,
         image_url=payload.image_url,

@@ -277,6 +277,14 @@ async def detect_with_llm(image_bytes: bytes, detect_type: str, filename: str = 
         "log_id": f"llm-{int(time.time() * 1000)}",
         "engine": "llm",
         "model": result.get("model"),
+        # 供路由层记账，不落进识别结果
+        "usage": {
+            "model": result.get("model") or cfg["vision_model"],
+            "prompt_tokens": int(result.get("prompt_tokens") or 0),
+            "completion_tokens": int(result.get("completion_tokens") or 0),
+            "cost": float(result.get("cost") or 0),
+            "latency_ms": int(result.get("latency_ms") or 0),
+        },
     }
 
 

@@ -9,7 +9,7 @@ PERMISSIONS = [
     ("vision.use", "视觉助手", "前台"),
     ("knowledge.ask", "知识问答", "前台"),
     ("docs.manage", "个人文档", "前台"),
-    ("agent.use", "受控 Agent", "前台"),
+    ("agent.use", "智能助手", "前台"),
     ("evals.view", "评测与费用", "前台"),
     ("admin.overview", "后台总览", "后台"),
     ("admin.settings", "模型与密钥", "后台"),
@@ -26,7 +26,7 @@ PERMISSIONS = [
 ROLE_PRESETS = {
     "user": {
         "name": "普通用户",
-        "description": "使用前台问答、文档和 Agent",
+        "description": "使用前台问答、文档和智能助手",
         "permissions": [item[0] for item in PERMISSIONS if item[2] == "前台"],
     },
     "editor": {
@@ -46,10 +46,15 @@ ROLE_PRESETS = {
 async def seed_rbac(db: AsyncSession) -> None:
     existing_perms = {item.code: item for item in (await db.execute(select(Permission))).scalars()}
     for code, name, group_name in PERMISSIONS:
-        if code not in existing_perms:
+        perm = existing_perms.get(code)
+        if perm is None:
             perm = Permission(code=code, name=name, group_name=group_name)
             db.add(perm)
             existing_perms[code] = perm
+        elif perm.name != name or perm.group_name != group_name:
+            # 内置权限改名后同步已有数据，避免后台仍显示旧名称
+            perm.name = name
+            perm.group_name = group_name
     await db.flush()
 
     existing_roles = {item.code: item for item in (await db.execute(select(Role))).scalars()}

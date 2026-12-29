@@ -28,6 +28,7 @@ from app.schemas import (
     BadCaseOut,
     ChunkOut,
     DocumentOut,
+    EmailTestRequest,
     FeedbackOut,
     PermissionOut,
     RoleIn,
@@ -37,10 +38,12 @@ from app.schemas import (
     UserAdminUpdate,
     UserOut,
     VisionConfigUpdate,
+    WebhookTestRequest,
 )
 from app.security import require_any_permission, require_permission
 from app.services.ingest import ingest_document, reindex_document
 from app.services.llm import LLMError, complete, list_models, using_mock
+from app.services.notify import NotifyError, send_email, send_webhook
 from app.services.runtime import public_settings, save_settings
 from app.services.vision import test_capabilities, vision_capabilities
 
@@ -124,15 +127,50 @@ async def update_settings(
     if data.get("clear_storage_keys"):
         values["clear_storage_keys"] = "true"
     for key, value in data.items():
+        if key == "llm_cheap_model":
+            # 允许清空（取消便宜模型路由）
+            values[key] = str(value or "")
+            continue
         if key in {"clear_api_key", "clear_vision_keys", "clear_storage_keys"} or value is None or value == "" or value is False:
             continue
-        if key in {"llm_models", "llm_model_catalog"}:
+        if key in {"llm_models", "llm_model_catalog", "llm_economy_tasks"}:
             import json
             values[key] = json.dumps(value, ensure_ascii=False)
             continue
         values[key] = str(value)
     await save_settings(db, values)
     return public_settings()
+
+
+@router.post("/settings/test-email")
+async def test_email(
+    payload: EmailTestRequest,
+    admin: User = Depends(require_permission("admin.settings")),
+) -> dict:
+    to = payload.to.strip() or admin.email
+    try:
+        await send_email(
+            to,
+            "DocCite 邮件通知测试",
+            "这是一封来自 DocCite 的测试邮件，说明当前的 SMTP 配置可以正常发送邮件。",
+        )
+    except NotifyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "to": to}
+
+
+@router.post("/settings/test-webhook")
+async def test_webhook(
+    payload: WebhookTestRequest,
+    admin: User = Depends(require_permission("admin.settings")),
+) -> dict:
+    _ = admin
+    text = payload.text.strip() or "DocCite 群机器人测试：配置成功后，提醒和通知会推送到这个群。"
+    try:
+        await send_webhook(text)
+    except NotifyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
 
 
 @router.get("/settings/models")

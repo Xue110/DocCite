@@ -24,8 +24,10 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://qianfan.baidubce.com/v2"
     llm_model: str = "deepseek-v4-pro"
     llm_timeout_seconds: float = 45.0
-    llm_input_price_per_million: float = 1.0
-    llm_output_price_per_million: float = 2.0
+    # 千帆 DeepSeek-V4-Pro 折后价（元 / 百万 tokens）：未命中缓存输入 3、命中缓存输入 0.025、输出 6
+    llm_input_price_per_million: float = 3.0
+    llm_cached_input_price_per_million: float = 0.025
+    llm_output_price_per_million: float = 6.0
 
     embedding_dim: int = 384
     upload_dir: str = str(BACKEND_DIR / "uploads")
@@ -47,6 +49,17 @@ class Settings(BaseSettings):
     oss_endpoint: str = "oss-cn-shanghai.aliyuncs.com"
     oss_prefix: str = "vision"
     oss_custom_domain: str = ""
+
+    # 邮件通知（SMTP）：未在后台配置时使用这些默认值
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_security: str = "ssl"
+
+    # 群机器人 Webhook（企业微信 / 钉钉 / 通用）：未在后台配置时使用这些默认值
+    webhook_url: str = ""
 
 
 @lru_cache

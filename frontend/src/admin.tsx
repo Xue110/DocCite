@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { EChartsOption } from 'echarts'
+import { Button, Checkbox, Input, Modal, Segmented } from 'antd'
 import { Chart } from './Chart'
+import { SearchSelect } from './SearchSelect'
 import {
   Activity,
   BookOpen,
@@ -42,7 +44,7 @@ import {
   type VisionTestResult,
 } from './api'
 
-const KIND_LABEL: Record<string, string> = { chat: '对话', rag: '知识问答', extract: '结构化', eval: '评测', agent: 'Agent' }
+const KIND_LABEL: Record<string, string> = { chat: '对话', rag: '知识问答', extract: '结构化', eval: '评测', agent: '智能助手' }
 const SCOPE_LABEL: Record<string, string> = { shared: '共享', personal: '个人' }
 const ROLE_LABEL: Record<string, string> = { user: '普通用户', editor: '知识编辑', admin: '管理员' }
 const SOURCE_LABEL: Record<string, string> = { cloud: '云端供应商', local: '本地模型', custom: '自定义' }
@@ -89,14 +91,14 @@ function AdminShell({ children, user }: { children: ReactNode; user: UserInfo })
           {can(user, 'admin.users') && <NavLink to="/admin/users"><Users size={16} />用户管理</NavLink>}
           {can(user, 'admin.roles') && <NavLink to="/admin/roles"><ShieldCheck size={16} />角色与权限</NavLink>}
           {can(user, 'admin.audit') && <NavLink to="/admin/audit"><MessagesSquare size={16} />会话与调用</NavLink>}
-          {can(user, 'admin.ops') && <NavLink to="/admin/ops"><Activity size={16} />Agent / 坏例 / 反馈</NavLink>}
+          {can(user, 'admin.ops') && <NavLink to="/admin/ops"><Activity size={16} />智能助手 / 坏例 / 反馈</NavLink>}
           {can(user, 'admin.announce') && <NavLink to="/admin/announce"><Megaphone size={16} />公告</NavLink>}
           <div className="nav-label">快捷入口</div>
           <NavLink to="/home"><Undo2 size={16} />返回前台</NavLink>
         </nav>
         <div className="sidebar-foot">
           <span className="model-chip admin-chip">管理控制台</span>
-          <button className="btn secondary" onClick={() => { clearToken(); navigate('/login') }}><LogOut size={16} />退出</button>
+          <Button onClick={() => { clearToken(); navigate('/login') }}><LogOut size={16} />退出</Button>
         </div>
       </aside>
       <main className="main admin-main">{children}</main>
@@ -144,16 +146,18 @@ function ConfirmDialog({
   onConfirm: () => void
 }) {
   return (
-    <div className="modal-mask" onClick={onCancel}>
-      <div className="modal-card admin-confirm" onClick={(event) => event.stopPropagation()}>
-        <h2>{title}</h2>
-        <p className="muted">{body}</p>
-        <div className="row admin-confirm-actions">
-          <button className="btn secondary" type="button" onClick={onCancel}>取消</button>
-          <button className="btn danger" type="button" onClick={onConfirm}>{confirmText}</button>
-        </div>
-      </div>
-    </div>
+    <Modal
+      open
+      centered
+      title={title}
+      onCancel={onCancel}
+      onOk={onConfirm}
+      okText={confirmText}
+      cancelText="取消"
+      okButtonProps={{ danger: true }}
+    >
+      <p className="muted">{body}</p>
+    </Modal>
   )
 }
 
@@ -253,7 +257,7 @@ function OverviewPage() {
         <div className="kpi-card"><div className="muted">共享文档</div><strong>{data?.shared_documents ?? 0}</strong></div>
         <div className="kpi-card"><div className="muted">会话</div><strong>{data?.conversations ?? 0}</strong></div>
         <div className="kpi-card"><div className="muted">调用</div><strong>{data?.usage_logs ?? 0}</strong></div>
-        <div className="kpi-card"><div className="muted">费用</div><strong>{data ? data.cost.toFixed(4) : 0}</strong></div>
+        <div className="kpi-card" title="按每次调用的 token 用量 × 后台配置的单价估算，最终以云厂商账单为准"><div className="muted">费用（估算）</div><strong>{data ? data.cost.toFixed(4) : 0}</strong></div>
       </div>
       <div className="chart-grid">
         <div className="panel">
@@ -290,6 +294,9 @@ function SettingsPage() {
   const [tone, setTone] = useState<'ok' | 'danger'>('ok')
   const [confirmClear, setConfirmClear] = useState(false)
   const [busy, setBusy] = useState('')
+  const [smtpPassword, setSmtpPassword] = useState('')
+  const [testTo, setTestTo] = useState('')
+  const [webhookUrl, setWebhookUrl] = useState('')
 
   function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
     setTone(nextTone)
@@ -327,6 +334,65 @@ function SettingsPage() {
     setForm({ ...form!, llm_models: enabled.length ? enabled : [fallback], llm_model: enabled.includes(form!.llm_model) ? form!.llm_model : fallback })
   }
 
+  async function saveSmtp() {
+    setBusy('smtp')
+    try {
+      const saved = await api.saveSettings({
+        smtp_host: form!.smtp_host,
+        smtp_port: form!.smtp_port,
+        smtp_username: form!.smtp_username,
+        smtp_password: smtpPassword,
+        smtp_from: form!.smtp_from,
+        smtp_security: form!.smtp_security,
+      })
+      setForm(saved)
+      setSmtpPassword('')
+      notify('邮件配置已保存，立即生效。')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function testSmtp() {
+    setBusy('smtp-test')
+    try {
+      const result = await api.testEmail(testTo.trim())
+      notify(`测试邮件已发送到 ${result.to}，请查收。`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试邮件发送失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function saveWebhook() {
+    setBusy('webhook')
+    try {
+      const saved = await api.saveSettings({ webhook_url: webhookUrl.trim() })
+      setForm(saved)
+      setWebhookUrl('')
+      notify('群机器人配置已保存，立即生效。')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function testWebhook() {
+    setBusy('webhook-test')
+    try {
+      await api.testWebhook()
+      notify('测试消息已发送到群，请查看群消息。')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试推送失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
   async function saveConfig() {
     setBusy('save')
     try {
@@ -339,6 +405,12 @@ function SettingsPage() {
         llm_model_catalog: catalog,
         llm_input_price_per_million: form!.llm_input_price_per_million,
         llm_output_price_per_million: form!.llm_output_price_per_million,
+        llm_cached_input_price_per_million: form!.llm_cached_input_price_per_million,
+        llm_cheap_model: form!.llm_cheap_model || '',
+        llm_cheap_input_price_per_million: form!.llm_cheap_input_price_per_million,
+        llm_cheap_output_price_per_million: form!.llm_cheap_output_price_per_million,
+        llm_economy_tasks: form!.llm_economy_tasks || [],
+        rag_hybrid_alpha: form!.rag_hybrid_alpha,
         rag_top_k: form!.rag_top_k,
         rag_min_score: form!.rag_min_score,
         agent_max_steps: form!.agent_max_steps,
@@ -368,25 +440,63 @@ function SettingsPage() {
           </div>
         </div>
         <div className="admin-form-grid">
-          <label>站点名称<input value={form.site_name} onChange={(e) => setForm({ ...form, site_name: e.target.value })} /></label>
+          <label>站点名称<Input value={form.site_name} onChange={(e) => setForm({ ...form, site_name: e.target.value })} /></label>
           <label>API Key（留空表示不修改）
-            <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={form.llm_api_key_masked || '尚未配置'} />
+            <Input.Password value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={form.llm_api_key_masked || '尚未配置'} />
           </label>
-          <label>Base URL<input value={form.llm_base_url} onChange={(e) => setForm({ ...form, llm_base_url: e.target.value })} /></label>
+          <label>Base URL<Input value={form.llm_base_url} onChange={(e) => setForm({ ...form, llm_base_url: e.target.value })} /></label>
           <label>默认模型
-            <select value={form.llm_model} onChange={(e) => {
-              const nextId = e.target.value
-              const next = catalog.map((item) => item.id === nextId ? { ...item, enabled: true } : item)
-              setCatalog(next)
-              setForm({ ...form, llm_model: nextId, llm_models: next.filter((item) => item.enabled).map((item) => item.id) })
-              notify(`默认模型已切换为 ${nextId}，保存后生效。`)
-            }}>
-              {catalog.filter((item) => item.enabled || item.id === form.llm_model).map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
-            </select>
+            <SearchSelect
+              value={form.llm_model}
+              options={catalog.filter((item) => item.enabled || item.id === form.llm_model).map((item) => ({ value: item.id, label: item.name || item.id }))}
+              onChange={(nextId) => {
+                const next = catalog.map((item) => item.id === nextId ? { ...item, enabled: true } : item)
+                setCatalog(next)
+                setForm({ ...form, llm_model: nextId, llm_models: next.filter((item) => item.enabled).map((item) => item.id) })
+                notify(`默认模型已切换为 ${nextId}，保存后生效。`)
+              }}
+            />
           </label>
-          <label>输入单价 / 百万 token<input type="number" value={form.llm_input_price_per_million} onChange={(e) => setForm({ ...form, llm_input_price_per_million: Number(e.target.value) })} /></label>
-          <label>输出单价 / 百万 token<input type="number" value={form.llm_output_price_per_million} onChange={(e) => setForm({ ...form, llm_output_price_per_million: Number(e.target.value) })} /></label>
+          <label>输入单价 / 百万 token<Input type="number" step="0.001" value={form.llm_input_price_per_million} onChange={(e) => setForm({ ...form, llm_input_price_per_million: Number(e.target.value) })} /></label>
+          <label>输出单价 / 百万 token<Input type="number" step="0.001" value={form.llm_output_price_per_million} onChange={(e) => setForm({ ...form, llm_output_price_per_million: Number(e.target.value) })} /></label>
+          <label>命中缓存输入单价 / 百万 token<Input type="number" step="0.001" value={form.llm_cached_input_price_per_million} onChange={(e) => setForm({ ...form, llm_cached_input_price_per_million: Number(e.target.value) })} /></label>
+          <label>便宜模型（省钱路由）
+            <SearchSelect
+              value={form.llm_cheap_model || ''}
+              placeholder="不使用（全部走默认模型）"
+              options={[
+                { value: '', label: '不使用（全部走默认模型）' },
+                ...catalog.filter((item) => item.enabled).map((item) => ({ value: item.id, label: item.name || item.id })),
+              ]}
+              onChange={(value) => setForm({ ...form, llm_cheap_model: value })}
+            />
+          </label>
+          <label>便宜模型输入单价 / 百万 token<Input type="number" step="0.001" value={form.llm_cheap_input_price_per_million} onChange={(e) => setForm({ ...form, llm_cheap_input_price_per_million: Number(e.target.value) })} /></label>
+          <label>便宜模型输出单价 / 百万 token<Input type="number" step="0.001" value={form.llm_cheap_output_price_per_million} onChange={(e) => setForm({ ...form, llm_cheap_output_price_per_million: Number(e.target.value) })} /></label>
+          <label>混合检索语义权重（0-1）
+            <Input type="number" step="0.05" min={0} max={1} value={form.rag_hybrid_alpha} onChange={(e) => setForm({ ...form, rag_hybrid_alpha: Number(e.target.value) })} />
+          </label>
         </div>
+        <div className="admin-economy-tasks">
+          <span className="muted">以下任务改用便宜模型（其余仍走默认强模型）：</span>
+          {Object.entries(form.economy_task_labels || {}).map(([key, label]) => {
+            const active = (form.llm_economy_tasks || []).includes(key)
+            return (
+              <Checkbox
+                key={key}
+                className={`admin-task-check ${active ? 'active' : ''}`}
+                checked={active}
+                onChange={() => {
+                  const current = form.llm_economy_tasks || []
+                  setForm({ ...form, llm_economy_tasks: active ? current.filter((item) => item !== key) : [...current, key] })
+                }}
+              >
+                {label}
+              </Checkbox>
+            )
+          })}
+        </div>
+        <p className="muted">单价用于把每次调用的 token 用量折算成费用，单位是「元 / 百万 token」。默认值对应千帆 DeepSeek-V4-Pro 折后价（输入 3、缓存命中 0.025、输出 6）；换了模型或云厂商后请按实际账单单价修改，费用按 token 估算，最终以云厂商账单为准。混合检索权重是语义相似度占比，其余由关键词得分补齐（例如 0.65 表示语义 65% + 关键词 35%）。</p>
       </section>
 
       <section className="panel admin-card stack">
@@ -395,7 +505,7 @@ function SettingsPage() {
             <h2>模型目录</h2>
             <p className="muted">启用后的模型会出现在前台智能问答和知识问答中。本地模型可先登记接口地址。</p>
           </div>
-          <button className="btn secondary" type="button" disabled={busy === 'refresh'} onClick={async () => {
+          <Button disabled={busy === 'refresh'} onClick={async () => {
             setBusy('refresh')
             try {
               const result = await api.adminModels()
@@ -414,16 +524,20 @@ function SettingsPage() {
             } finally {
               setBusy('')
             }
-          }}>刷新供应商列表</button>
+          }}>刷新供应商列表</Button>
         </div>
         <div className="admin-toolbar">
-          <input value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} placeholder="搜索模型标识、名称或接口地址" />
-          <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
-            <option value="all">全部来源</option>
-            <option value="cloud">云端供应商</option>
-            <option value="local">本地模型</option>
-            <option value="custom">自定义</option>
-          </select>
+          <Input value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} placeholder="搜索模型标识、名称或接口地址" />
+          <SearchSelect
+            value={sourceFilter}
+            options={[
+              { value: 'all', label: '全部来源' },
+              { value: 'cloud', label: '云端供应商' },
+              { value: 'local', label: '本地模型' },
+              { value: 'custom', label: '自定义' },
+            ]}
+            onChange={setSourceFilter}
+          />
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -447,34 +561,33 @@ function SettingsPage() {
                   <td><span className={`status-pill ${item.source}`}>{SOURCE_LABEL[item.source] || item.source}</span></td>
                   <td className="admin-ellipsis">{item.base_url || form.llm_base_url || '-'}</td>
                   <td>
-                    <label className="admin-check">
-                      <input
-                        type="checkbox"
-                        checked={item.enabled}
-                        onChange={(e) => {
-                          if (!e.target.checked && item.id === form.llm_model) {
-                            notify('默认模型不能停用，请先切换默认模型。', 'danger')
-                            return
-                          }
-                          updateCatalog(catalog.map((row) => row.id === item.id ? { ...row, enabled: e.target.checked } : row))
-                          notify(e.target.checked ? `已启用 ${item.id}，保存后前台可切换。` : `已停用 ${item.id}，保存后生效。`)
-                        }}
-                      />
+                    <Checkbox
+                      className="admin-check"
+                      checked={item.enabled}
+                      onChange={(e) => {
+                        if (!e.target.checked && item.id === form.llm_model) {
+                          notify('默认模型不能停用，请先切换默认模型。', 'danger')
+                          return
+                        }
+                        updateCatalog(catalog.map((row) => row.id === item.id ? { ...row, enabled: e.target.checked } : row))
+                        notify(e.target.checked ? `已启用 ${item.id}，保存后前台可切换。` : `已停用 ${item.id}，保存后生效。`)
+                      }}
+                    >
                       {item.enabled ? '启用' : '停用'}
-                    </label>
+                    </Checkbox>
                   </td>
                   <td>{item.id === form.llm_model ? <span className="status-pill ok">默认</span> : '-'}</td>
                   <td className="admin-actions">
-                    <button className="btn secondary" type="button" disabled={item.id === form.llm_model} onClick={() => {
+                    <Button disabled={item.id === form.llm_model} onClick={() => {
                       const next = catalog.map((row) => row.id === item.id ? { ...row, enabled: true } : row)
                       setCatalog(next)
                       setForm({ ...form, llm_model: item.id, llm_models: next.filter((row) => row.enabled).map((row) => row.id) })
                       notify(`已将 ${item.id} 设为默认模型，保存后生效。`)
-                    }}>设为默认</button>
-                    <button className="btn danger" type="button" disabled={item.id === form.llm_model} onClick={() => {
+                    }}>设为默认</Button>
+                    <Button type="primary" danger   disabled={item.id === form.llm_model} onClick={() => {
                       updateCatalog(catalog.filter((row) => row.id !== item.id))
                       notify(`已从目录移除 ${item.id}，保存后生效。`)
-                    }}>移除</button>
+                    }}>移除</Button>
                   </td>
                 </tr>
               ))}
@@ -482,15 +595,19 @@ function SettingsPage() {
           </table>
         </div>
         <div className="admin-add-grid">
-          <input value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} placeholder="模型标识，如 qwen2.5:7b" />
-          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="显示名称" />
-          <select value={draft.source} onChange={(e) => setDraft({ ...draft, source: e.target.value as ModelCatalogItem['source'] })}>
-            <option value="cloud">云端供应商</option>
-            <option value="local">本地模型</option>
-            <option value="custom">自定义</option>
-          </select>
-          <input value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} placeholder="接口地址，本地模型可填写" />
-          <button className="btn secondary" type="button" onClick={() => {
+          <Input value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} placeholder="模型标识，如 qwen2.5:7b" />
+          <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="显示名称" />
+          <SearchSelect
+            value={draft.source}
+            options={[
+              { value: 'cloud', label: '云端供应商' },
+              { value: 'local', label: '本地模型' },
+              { value: 'custom', label: '自定义' },
+            ]}
+            onChange={(value) => setDraft({ ...draft, source: value as ModelCatalogItem['source'] })}
+          />
+          <Input value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} placeholder="接口地址，本地模型可填写" />
+          <Button onClick={() => {
             const id = draft.id.trim()
             if (!id) {
               notify('请填写模型标识。', 'danger')
@@ -510,7 +627,7 @@ function SettingsPage() {
             updateCatalog(next)
             setDraft({ id: '', name: '', source: 'local', base_url: '' })
             notify(`已添加模型 ${id}，保存后生效。`)
-          }}>添加模型</button>
+          }}>添加模型</Button>
         </div>
       </section>
 
@@ -522,14 +639,14 @@ function SettingsPage() {
           </div>
         </div>
         <div className="admin-form-grid">
-          <label>检索条数<input type="number" value={form.rag_top_k} onChange={(e) => setForm({ ...form, rag_top_k: Number(e.target.value) })} /></label>
-          <label>拒答阈值<input type="number" step="0.01" value={form.rag_min_score} onChange={(e) => setForm({ ...form, rag_min_score: Number(e.target.value) })} /></label>
-          <label>Agent 最大步数<input type="number" value={form.agent_max_steps} onChange={(e) => setForm({ ...form, agent_max_steps: Number(e.target.value) })} /></label>
+          <label>检索条数<Input type="number" value={form.rag_top_k} onChange={(e) => setForm({ ...form, rag_top_k: Number(e.target.value) })} /></label>
+          <label>拒答阈值<Input type="number" step="0.01" value={form.rag_min_score} onChange={(e) => setForm({ ...form, rag_min_score: Number(e.target.value) })} /></label>
+          <label>智能助手最大步数<Input type="number" value={form.agent_max_steps} onChange={(e) => setForm({ ...form, agent_max_steps: Number(e.target.value) })} /></label>
         </div>
-        <label>系统提示词<textarea value={form.system_prompt} onChange={(e) => setForm({ ...form, system_prompt: e.target.value })} /></label>
+        <label>系统提示词<Input.TextArea value={form.system_prompt} onChange={(e) => setForm({ ...form, system_prompt: e.target.value })} /></label>
         <div className="admin-actions-bar">
-          <button className="btn" type="button" disabled={busy === 'save'} onClick={saveConfig}>保存配置</button>
-          <button className="btn secondary" type="button" disabled={busy === 'test'} onClick={async () => {
+          <Button type="primary"  disabled={busy === 'save'} onClick={saveConfig}>保存配置</Button>
+          <Button disabled={busy === 'test'} onClick={async () => {
             setBusy('test')
             try {
               const result = await api.testSettings()
@@ -539,12 +656,79 @@ function SettingsPage() {
             } finally {
               setBusy('')
             }
-          }}>测试连接</button>
-          <button className="btn danger" type="button" onClick={() => {
+          }}>测试连接</Button>
+          <Button type="primary" danger   onClick={() => {
             setConfirmClear(true)
             notify('清空密钥需要二次确认。', 'danger')
-          }}>清空密钥</button>
+          }}>清空密钥</Button>
         </div>
+      </section>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>邮件通知（SMTP）</h2>
+            <p className="muted">
+              当前状态：
+              {form.smtp_configured
+                ? `已配置 ${form.smtp_from || form.smtp_username}`
+                : '未配置，智能助手暂时无法发送邮件或创建定时提醒'}
+            </p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>SMTP 服务器<Input value={form.smtp_host} onChange={(e) => setForm({ ...form, smtp_host: e.target.value })} placeholder="smtp.qq.com" /></label>
+          <label>端口<Input type="number" value={form.smtp_port} onChange={(e) => setForm({ ...form, smtp_port: Number(e.target.value) })} /></label>
+          <label>加密方式
+            <SearchSelect
+              value={form.smtp_security}
+              options={[
+                { value: 'ssl', label: 'SSL（常用，端口 465）' },
+                { value: 'starttls', label: 'STARTTLS（常用，端口 587）' },
+                { value: 'none', label: '不加密（仅本地测试）' },
+              ]}
+              onChange={(value) => setForm({ ...form, smtp_security: value })}
+            />
+          </label>
+          <label>发件人邮箱<Input value={form.smtp_from} onChange={(e) => setForm({ ...form, smtp_from: e.target.value })} placeholder="noreply@example.com" /></label>
+          <label>SMTP 账号<Input value={form.smtp_username} onChange={(e) => setForm({ ...form, smtp_username: e.target.value })} placeholder="一般与发件人邮箱相同" /></label>
+          <label>密码 / 授权码（留空表示不修改）
+            <Input.Password value={smtpPassword} onChange={(e) => setSmtpPassword(e.target.value)} placeholder={form.smtp_password_masked || '尚未配置'} />
+          </label>
+          <label>测试收件邮箱（留空发给当前管理员）
+            <Input value={testTo} onChange={(e) => setTestTo(e.target.value)} placeholder="name@example.com" />
+          </label>
+        </div>
+        <div className="admin-actions-bar">
+          <Button type="primary"  disabled={busy === 'smtp'} onClick={saveSmtp}>保存邮件配置</Button>
+          <Button disabled={busy === 'smtp-test'} onClick={testSmtp}>发送测试邮件</Button>
+        </div>
+        <p className="muted">QQ 邮箱、163 邮箱请填写邮箱设置里生成的 SMTP 授权码，而不是登录密码；保存后立即生效。定时提醒由后台每 10 秒检查一次并发送。</p>
+      </section>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>群机器人推送（企业微信 / 钉钉）</h2>
+            <p className="muted">
+              当前状态：
+              {form.webhook_configured ? `已配置 ${form.webhook_url_masked}` : '未配置，定时提醒无法推送到群'}
+            </p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>Webhook 地址（留空表示不修改）
+            <Input
+              value={webhookUrl}
+              onChange={(e) => setWebhookUrl(e.target.value)}
+              placeholder={form.webhook_url_masked || 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'} />
+          </label>
+        </div>
+        <div className="admin-actions-bar">
+          <Button type="primary"  disabled={busy === 'webhook'} onClick={saveWebhook}>保存群机器人配置</Button>
+          <Button disabled={busy === 'webhook-test'} onClick={testWebhook}>发送测试消息</Button>
+        </div>
+        <p className="muted">在企业微信群或钉钉群里添加「群机器人」后复制其 Webhook 地址；保存后，助手的群提醒与待办到期通知都会推送到该群。</p>
       </section>
 
       {confirmClear && (
@@ -762,10 +946,10 @@ function VisionAdminPage() {
         icon={<Camera size={22} />}
         title="视觉识别服务"
         desc="识别引擎、视觉模型与百度视觉密钥保存在数据库；这里只监测图像识别与图文问答调用，图片存储见「图片存储」页。"
-        extra={<button className="btn secondary" type="button" disabled={busy === 'refresh'} onClick={async () => {
+        extra={<Button disabled={busy === 'refresh'} onClick={async () => {
           setBusy('refresh')
           try { await load(); notify('已刷新运行状态。') } catch (err) { notify(err instanceof Error ? err.message : '刷新失败', 'danger') } finally { setBusy('') }
-        }}><RefreshCw size={15} />刷新</button>}
+        }}><RefreshCw size={15} />刷新</Button>}
       />
 
       <div className="vision-status-row">
@@ -789,26 +973,30 @@ function VisionAdminPage() {
         </div>
         <div className="admin-form-grid">
           <label>识别引擎
-            <select value={form.vision_engine} onChange={(e) => setForm({ ...form, vision_engine: e.target.value })}>
-              <option value="auto">自动（百度视觉优先）</option>
-              <option value="baidu">百度视觉 API</option>
-              <option value="llm">多模态大模型</option>
-            </select>
+            <SearchSelect
+              value={form.vision_engine}
+              options={[
+                { value: 'auto', label: '自动（百度视觉优先）' },
+                { value: 'baidu', label: '百度视觉 API' },
+                { value: 'llm', label: '多模态大模型' },
+              ]}
+              onChange={(value) => setForm({ ...form, vision_engine: value })}
+            />
           </label>
           <label>视觉模型（VLM）
-            <input value={form.vision_model} onChange={(e) => setForm({ ...form, vision_model: e.target.value })} placeholder="如 qwen-vl-max" />
+            <Input value={form.vision_model} onChange={(e) => setForm({ ...form, vision_model: e.target.value })} placeholder="如 qwen-vl-max" />
           </label>
           <label>百度视觉 API Key（留空不修改）
-            <input type="password" value={secrets.baidu_vision_api_key} onChange={(e) => setSecrets({ ...secrets, baidu_vision_api_key: e.target.value })} placeholder={masked('baidu_vision_api_key_masked') || '尚未配置'} />
+            <Input.Password value={secrets.baidu_vision_api_key} onChange={(e) => setSecrets({ ...secrets, baidu_vision_api_key: e.target.value })} placeholder={masked('baidu_vision_api_key_masked') || '尚未配置'} />
           </label>
           <label>百度视觉 Secret Key（留空不修改）
-            <input type="password" value={secrets.baidu_vision_secret_key} onChange={(e) => setSecrets({ ...secrets, baidu_vision_secret_key: e.target.value })} placeholder={masked('baidu_vision_secret_key_masked') || '尚未配置'} />
+            <Input.Password value={secrets.baidu_vision_secret_key} onChange={(e) => setSecrets({ ...secrets, baidu_vision_secret_key: e.target.value })} placeholder={masked('baidu_vision_secret_key_masked') || '尚未配置'} />
           </label>
         </div>
         <div className="admin-actions-bar">
-          <button className="btn" type="button" disabled={busy === 'save'} onClick={saveConfig}>保存配置</button>
-          <button className="btn secondary" type="button" disabled={busy === 'test'} onClick={testServices}><Zap size={15} />测试连通性</button>
-          <button className="btn danger" type="button" onClick={() => setConfirmClear(true)}>清空视觉密钥</button>
+          <Button type="primary"  disabled={busy === 'save'} onClick={saveConfig}>保存配置</Button>
+          <Button disabled={busy === 'test'} onClick={testServices}><Zap size={15} />测试连通性</Button>
+          <Button type="primary" danger   onClick={() => setConfirmClear(true)}>清空视觉密钥</Button>
         </div>
         {testResult && (
           <div className="vision-test-grid single">
@@ -938,10 +1126,10 @@ function StorageAdminPage() {
         icon={<HardDrive size={22} />}
         title="图片存储"
         desc="阿里云 OSS 配置保存在数据库，负责智能问答里的图片上传与访问；这里只监测上传调用，视觉识别配置见「视觉识别服务」页。"
-        extra={<button className="btn secondary" type="button" disabled={busy === 'refresh'} onClick={async () => {
+        extra={<Button disabled={busy === 'refresh'} onClick={async () => {
           setBusy('refresh')
           try { await load(); notify('已刷新运行状态。') } catch (err) { notify(err instanceof Error ? err.message : '刷新失败', 'danger') } finally { setBusy('') }
-        }}><RefreshCw size={15} />刷新</button>}
+        }}><RefreshCw size={15} />刷新</Button>}
       />
 
       <div className="vision-status-row">
@@ -964,20 +1152,20 @@ function StorageAdminPage() {
         </div>
         <div className="admin-form-grid">
           <label>OSS AccessKey ID（留空不修改）
-            <input type="password" value={secrets.oss_access_key_id} onChange={(e) => setSecrets({ ...secrets, oss_access_key_id: e.target.value })} placeholder={masked('oss_access_key_id_masked') || '尚未配置'} />
+            <Input.Password value={secrets.oss_access_key_id} onChange={(e) => setSecrets({ ...secrets, oss_access_key_id: e.target.value })} placeholder={masked('oss_access_key_id_masked') || '尚未配置'} />
           </label>
           <label>OSS AccessKey Secret（留空不修改）
-            <input type="password" value={secrets.oss_access_key_secret} onChange={(e) => setSecrets({ ...secrets, oss_access_key_secret: e.target.value })} placeholder={masked('oss_access_key_secret_masked') || '尚未配置'} />
+            <Input.Password value={secrets.oss_access_key_secret} onChange={(e) => setSecrets({ ...secrets, oss_access_key_secret: e.target.value })} placeholder={masked('oss_access_key_secret_masked') || '尚未配置'} />
           </label>
-          <label>Bucket 名称<input value={form.oss_bucket} onChange={(e) => setForm({ ...form, oss_bucket: e.target.value })} placeholder="如 doccite-vision" /></label>
-          <label>Endpoint<input value={form.oss_endpoint} onChange={(e) => setForm({ ...form, oss_endpoint: e.target.value })} placeholder="oss-cn-shanghai.aliyuncs.com" /></label>
-          <label>存储目录前缀<input value={form.oss_prefix} onChange={(e) => setForm({ ...form, oss_prefix: e.target.value })} placeholder="vision" /></label>
-          <label>自定义域名（可选）<input value={form.oss_custom_domain} onChange={(e) => setForm({ ...form, oss_custom_domain: e.target.value })} placeholder="https://cdn.example.com" /></label>
+          <label>Bucket 名称<Input value={form.oss_bucket} onChange={(e) => setForm({ ...form, oss_bucket: e.target.value })} placeholder="如 doccite-vision" /></label>
+          <label>Endpoint<Input value={form.oss_endpoint} onChange={(e) => setForm({ ...form, oss_endpoint: e.target.value })} placeholder="oss-cn-shanghai.aliyuncs.com" /></label>
+          <label>存储目录前缀<Input value={form.oss_prefix} onChange={(e) => setForm({ ...form, oss_prefix: e.target.value })} placeholder="vision" /></label>
+          <label>自定义域名（可选）<Input value={form.oss_custom_domain} onChange={(e) => setForm({ ...form, oss_custom_domain: e.target.value })} placeholder="https://cdn.example.com" /></label>
         </div>
         <div className="admin-actions-bar">
-          <button className="btn" type="button" disabled={busy === 'save'} onClick={saveConfig}>保存配置</button>
-          <button className="btn secondary" type="button" disabled={busy === 'test'} onClick={testService}><Zap size={15} />测试连通性</button>
-          <button className="btn danger" type="button" onClick={() => setConfirmClear(true)}>清空存储密钥</button>
+          <Button type="primary"  disabled={busy === 'save'} onClick={saveConfig}>保存配置</Button>
+          <Button disabled={busy === 'test'} onClick={testService}><Zap size={15} />测试连通性</Button>
+          <Button type="primary" danger   onClick={() => setConfirmClear(true)}>清空存储密钥</Button>
         </div>
         {testResult && (
           <div className="vision-test-grid single">
@@ -1066,17 +1254,22 @@ function KnowledgeAdminPage() {
       <PageHead icon={<BookOpen size={22} />} title="知识库管理" desc="维护共享文档和个人文档，支持按范围、分类和关键词筛选。" />
       <section className="panel admin-card stack">
         <div className="admin-toolbar">
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索文件名、所有者或分类" />
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="all">全部范围</option>
-            <option value="shared">共享文档</option>
-            <option value="personal">个人文档</option>
-          </select>
-          <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
-            <option value="all">全部分类</option>
-            {categories.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-          <input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="上传分类" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索文件名、所有者或分类" />
+          <SearchSelect
+            value={scope}
+            options={[
+              { value: 'all', label: '全部范围' },
+              { value: 'shared', label: '共享文档' },
+              { value: 'personal', label: '个人文档' },
+            ]}
+            onChange={setScope}
+          />
+          <SearchSelect
+            value={categoryFilter}
+            options={[{ value: 'all', label: '全部分类' }, ...categories.map((item) => ({ value: item, label: item }))]}
+            onChange={setCategoryFilter}
+          />
+          <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="上传分类" />
           <label className="file-pick admin-file">
             上传共享文档
             <input type="file" accept=".md,.txt,.pdf,.markdown" onChange={async (e) => {
@@ -1117,7 +1310,7 @@ function KnowledgeAdminPage() {
                   <td>{doc.char_count}</td>
                   <td>{formatTime(doc.created_at)}</td>
                   <td className="admin-actions">
-                    <button className="btn secondary" type="button" onClick={async () => {
+                    <Button onClick={async () => {
                       try {
                         setActiveId(doc.id)
                         setChunks(await api.adminChunks(doc.id))
@@ -1125,8 +1318,8 @@ function KnowledgeAdminPage() {
                       } catch (err) {
                         notify(err instanceof Error ? err.message : '切片加载失败', 'danger')
                       }
-                    }}>查看切片</button>
-                    <button className="btn secondary" type="button" onClick={async () => {
+                    }}>查看切片</Button>
+                    <Button onClick={async () => {
                       try {
                         await api.reindex(doc.id)
                         await refresh()
@@ -1134,8 +1327,8 @@ function KnowledgeAdminPage() {
                       } catch (err) {
                         notify(err instanceof Error ? err.message : '重建失败', 'danger')
                       }
-                    }}>重建索引</button>
-                    <button className="btn danger" type="button" onClick={() => setPendingDelete(doc)}>删除</button>
+                    }}>重建索引</Button>
+                    <Button type="primary" danger   onClick={() => setPendingDelete(doc)}>删除</Button>
                   </td>
                 </tr>
               ))}
@@ -1151,7 +1344,7 @@ function KnowledgeAdminPage() {
               <h2>{active.filename}</h2>
               <p className="muted">{SCOPE_LABEL[active.scope || ''] || active.scope} · {active.category || '未分类'} · {chunks.length} 个切片</p>
             </div>
-            <button className="btn secondary" type="button" onClick={() => { setActiveId(null); setChunks([]); notify('已关闭切片预览。') }}>关闭预览</button>
+            <Button onClick={() => { setActiveId(null); setChunks([]); notify('已关闭切片预览。') }}>关闭预览</Button>
           </div>
           <div className="admin-table-wrap">
             <table className="admin-table">
@@ -1234,16 +1427,21 @@ function UsersPage() {
       <PageHead icon={<Users size={22} />} title="用户管理" desc="按邮箱、角色和状态筛选用户，并调整角色或启用状态。" />
       <section className="panel admin-card stack">
         <div className="admin-toolbar">
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索邮箱" />
-          <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
-            <option value="all">全部角色</option>
-            {roleOptions.map((role) => <option key={role.code} value={role.code}>{role.name}</option>)}
-          </select>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="all">全部状态</option>
-            <option value="active">正常</option>
-            <option value="disabled">停用</option>
-          </select>
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索邮箱" />
+          <SearchSelect
+            value={roleFilter}
+            options={[{ value: 'all', label: '全部角色' }, ...roleOptions.map((role) => ({ value: role.code, label: role.name }))]}
+            onChange={setRoleFilter}
+          />
+          <SearchSelect
+            value={statusFilter}
+            options={[
+              { value: 'all', label: '全部状态' },
+              { value: 'active', label: '正常' },
+              { value: 'disabled', label: '停用' },
+            ]}
+            onChange={setStatusFilter}
+          />
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -1266,23 +1464,22 @@ function UsersPage() {
                   <td><span className="status-pill">{roleOptions.find((role) => role.code === user.role)?.name || user.role}</span></td>
                   <td><span className={`status-pill ${user.status}`}>{STATUS_LABEL[user.status] || user.status}</span></td>
                   <td>
-                    <select
+                    <SearchSelect
                       value={user.role}
-                      onChange={async (e) => {
+                      options={roleOptions.map((role) => ({ value: role.code, label: role.name }))}
+                      onChange={async (nextRole) => {
                         try {
-                          await api.updateUser(user.id, { role: e.target.value })
+                          await api.updateUser(user.id, { role: nextRole })
                           await refresh()
-                          notify(`已将 ${user.email} 的角色更新为 ${roleOptions.find((role) => role.code === e.target.value)?.name || e.target.value}。`)
+                          notify(`已将 ${user.email} 的角色更新为 ${roleOptions.find((role) => role.code === nextRole)?.name || nextRole}。`)
                         } catch (err) {
                           notify(err instanceof Error ? err.message : '更新失败', 'danger')
                         }
                       }}
-                    >
-                      {roleOptions.map((role) => <option key={role.code} value={role.code}>{role.name}</option>)}
-                    </select>
+                    />
                   </td>
                   <td className="admin-actions">
-                    <button className={user.status === 'active' ? 'btn danger' : 'btn secondary'} type="button" onClick={async () => {
+                    <Button type={user.status === 'active' ? 'primary' : 'default'} danger={user.status === 'active'} onClick={async () => {
                       try {
                         const next = user.status === 'active' ? 'disabled' : 'active'
                         await api.updateUser(user.id, { status: next })
@@ -1291,7 +1488,7 @@ function UsersPage() {
                       } catch (err) {
                         notify(err instanceof Error ? err.message : '更新失败', 'danger')
                       }
-                    }}>{user.status === 'active' ? '停用' : '启用'}</button>
+                    }}>{user.status === 'active' ? '停用' : '启用'}</Button>
                   </td>
                 </tr>
               ))}
@@ -1370,23 +1567,27 @@ function RolesPage() {
         icon={<ShieldCheck size={22} />}
         title="角色与权限"
         desc="用表格查看角色，再配置对应权限。"
-        extra={<button className="btn" type="button" onClick={() => {
+        extra={<Button type="primary"  onClick={() => {
           setSelectedId(null)
           setCode('reviewer')
           setName('审核员')
           setDescription('自定义角色')
           setChecked(['portal.home', 'admin.overview', 'admin.ops'])
           notify('已进入新建角色，填写后保存即可。')
-        }}>新建角色</button>}
+        }}>新建角色</Button>}
       />
       <section className="panel admin-card stack">
         <div className="admin-toolbar">
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索角色名称、编码或说明" />
-          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-            <option value="all">全部类型</option>
-            <option value="builtin">内置角色</option>
-            <option value="custom">自定义角色</option>
-          </select>
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索角色名称、编码或说明" />
+          <SearchSelect
+            value={typeFilter}
+            options={[
+              { value: 'all', label: '全部类型' },
+              { value: 'builtin', label: '内置角色' },
+              { value: 'custom', label: '自定义角色' },
+            ]}
+            onChange={setTypeFilter}
+          />
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -1410,8 +1611,8 @@ function RolesPage() {
                   <td>{role.code === 'admin' ? permissions.length || role.permissions.length : role.permissions.length}</td>
                   <td>{role.description || '-'}</td>
                   <td className="admin-actions">
-                    <button className="btn secondary" type="button" onClick={() => { loadRole(role); notify(`正在配置 ${role.name}。`) }}>配置权限</button>
-                    {!role.builtin && <button className="btn danger" type="button" onClick={() => setPendingDelete(role)}>删除</button>}
+                    <Button onClick={() => { loadRole(role); notify(`正在配置 ${role.name}。`) }}>配置权限</Button>
+                    {!role.builtin && <Button type="primary" danger   onClick={() => setPendingDelete(role)}>删除</Button>}
                   </td>
                 </tr>
               ))}
@@ -1428,9 +1629,9 @@ function RolesPage() {
           </div>
         </div>
         <div className="admin-form-grid">
-          <label>编码<input value={code} disabled={Boolean(selected?.builtin)} onChange={(e) => setCode(e.target.value)} /></label>
-          <label>名称<input value={name} onChange={(e) => setName(e.target.value)} /></label>
-          <label>说明<input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+          <label>编码<Input value={code} disabled={Boolean(selected?.builtin)} onChange={(e) => setCode(e.target.value)} /></label>
+          <label>名称<Input value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label>说明<Input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
         </div>
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -1450,15 +1651,14 @@ function RolesPage() {
                   <td>{item.name}</td>
                   <td><code>{item.code}</code></td>
                   <td>
-                    <label className="admin-check">
-                      <input
-                        type="checkbox"
-                        checked={selected?.code === 'admin' || checked.includes(item.code)}
-                        disabled={selected?.code === 'admin'}
-                        onChange={() => toggle(item.code)}
-                      />
+                    <Checkbox
+                      className="admin-check"
+                      checked={selected?.code === 'admin' || checked.includes(item.code)}
+                      disabled={selected?.code === 'admin'}
+                      onChange={() => toggle(item.code)}
+                    >
                       {selected?.code === 'admin' || checked.includes(item.code) ? '已授权' : '未授权'}
-                    </label>
+                    </Checkbox>
                   </td>
                 </tr>
               )))}
@@ -1466,7 +1666,7 @@ function RolesPage() {
           </table>
         </div>
         <div className="admin-actions-bar">
-          <button className="btn" type="button" onClick={async () => {
+          <Button type="primary"  onClick={async () => {
             try {
               const payload = { code, name, description, permissions: selected?.code === 'admin' ? permissions.map((item) => item.code) : checked }
               const saved = selected ? await api.updateRole(selected.id, payload) : await api.createRole(payload)
@@ -1475,7 +1675,7 @@ function RolesPage() {
             } catch (err) {
               notify(err instanceof Error ? err.message : '保存失败', 'danger')
             }
-          }}>保存角色</button>
+          }}>保存角色</Button>
         </div>
       </section>
 
@@ -1504,7 +1704,10 @@ function RolesPage() {
 function AuditPage() {
   const [conversations, setConversations] = useState<AdminConversation[]>([])
   const [usage, setUsage] = useState<AdminUsage[]>([])
-  const [tab, setTab] = useState<'conversations' | 'usage'>('conversations')
+  const [runs, setRuns] = useState<AgentRun[]>([])
+  const [runId, setRunId] = useState<number | null>(null)
+  const [stepPos, setStepPos] = useState(0)
+  const [tab, setTab] = useState<'conversations' | 'usage' | 'runs'>('conversations')
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('all')
   const [model, setModel] = useState('all')
@@ -1517,8 +1720,8 @@ function AuditPage() {
   }
 
   useEffect(() => {
-    Promise.all([api.adminConversations(), api.adminUsage()])
-      .then(([conv, logs]) => { setConversations(conv); setUsage(logs) })
+    Promise.all([api.adminConversations(), api.adminUsage(), api.adminAgentRuns()])
+      .then(([conv, logs, agentRuns]) => { setConversations(conv); setUsage(logs); setRuns(agentRuns) })
       .catch((err) => notify(err instanceof Error ? err.message : '审计数据加载失败', 'danger'))
   }, [])
   useEffect(() => {
@@ -1537,28 +1740,42 @@ function AuditPage() {
     const hit = !keyword || `${item.email} ${item.model} ${item.kind}`.toLowerCase().includes(keyword)
     return hit && (kind === 'all' || item.kind === kind) && (model === 'all' || item.model === model)
   })
+  const selectedRun = runs.find((item) => item.id === runId) || null
+  const replaySteps = selectedRun ? [...selectedRun.steps].sort((a, b) => a.step_index - b.step_index || a.id - b.id) : []
 
   return (
     <div className="admin-page">
       <Toast text={toast} tone={tone} />
       <PageHead icon={<MessagesSquare size={22} />} title="会话与调用" desc="按用户、类型和模型查看最近会话与调用记录。" />
       <section className="panel admin-card stack">
-        <div className="admin-tabs">
-          <button className={tab === 'conversations' ? 'active' : ''} type="button" onClick={() => { setTab('conversations'); notify('已切换到会话列表。') }}>会话记录</button>
-          <button className={tab === 'usage' ? 'active' : ''} type="button" onClick={() => { setTab('usage'); notify('已切换到调用记录。') }}>调用记录</button>
-        </div>
+        <Segmented
+          className="admin-tabs"
+          value={tab}
+          onChange={(value) => {
+            const next = value as 'conversations' | 'usage' | 'runs'
+            setTab(next)
+            notify(next === 'conversations' ? '已切换到会话列表。' : next === 'usage' ? '已切换到调用记录。' : '已切换到助手回放。')
+          }}
+          options={[
+            { value: 'conversations', label: '会话记录' },
+            { value: 'usage', label: '调用记录' },
+            { value: 'runs', label: '助手回放' },
+          ]}
+        />
         <div className="admin-toolbar">
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'conversations' ? '搜索用户或会话标题' : '搜索用户、模型或类型'} />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'conversations' ? '搜索用户或会话标题' : '搜索用户、模型或类型'} />
           {tab === 'usage' && (
             <>
-              <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                <option value="all">全部类型</option>
-                {Object.entries(KIND_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-              <select value={model} onChange={(e) => setModel(e.target.value)}>
-                <option value="all">全部模型</option>
-                {models.map((item) => <option key={item} value={item}>{item}</option>)}
-              </select>
+              <SearchSelect
+                value={kind}
+                options={[{ value: 'all', label: '全部类型' }, ...Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))]}
+                onChange={setKind}
+              />
+              <SearchSelect
+                value={model}
+                options={[{ value: 'all', label: '全部模型' }, ...models.map((item) => ({ value: item, label: item }))]}
+                onChange={setModel}
+              />
             </>
           )}
         </div>
@@ -1579,7 +1796,7 @@ function AuditPage() {
               </tbody>
             </table>
           </div>
-        ) : (
+        ) : tab === 'usage' ? (
           <div className="admin-table-wrap">
             <table className="admin-table">
               <thead>
@@ -1613,8 +1830,49 @@ function AuditPage() {
               </tbody>
             </table>
           </div>
+        ) : (
+          <div className="admin-replay">
+            <SearchSelect
+              value={runId ?? ''}
+              placeholder="选择一次助手任务进行回放..."
+              options={runs.map((item) => ({
+                value: item.id,
+                label: `#${item.id} [${item.status}] ${(item.goal || '').slice(0, 46)}`,
+                text: `#${item.id} ${item.status} ${item.goal || ''}`,
+              }))}
+              onChange={(value) => {
+                const next = Number(value) || null
+                setRunId(next)
+                setStepPos(0)
+              }}
+            />
+            {selectedRun ? (
+              <>
+                <div className="admin-replay-bar">
+                  <span className="muted">第 {Math.min(replaySteps.length, stepPos + 1)} / {replaySteps.length} 步（只读回放，不会触发任何操作）</span>
+                  <div className="row">
+                    <Button disabled={stepPos <= 0} onClick={() => setStepPos(Math.max(0, stepPos - 1))}>上一步</Button>
+                    <Button disabled={stepPos >= replaySteps.length - 1} onClick={() => setStepPos(Math.min(replaySteps.length - 1, stepPos + 1))}>下一步</Button>
+                    <Button onClick={() => setStepPos(Math.max(0, replaySteps.length - 1))}>跳到最后</Button>
+                  </div>
+                </div>
+                <div className="admin-replay-steps">
+                  {replaySteps.slice(0, stepPos + 1).map((step) => (
+                    <div key={step.id} className="admin-replay-step">
+                      <span className="status-pill">{step.kind}</span>
+                      <pre>{JSON.stringify(step.payload, null, 2).slice(0, 1200)}</pre>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p className="muted">选择一条任务后可逐步回放：目标、工具调用参数、工具结果、审批与最终答复都在步骤记录里。</p>
+            )}
+          </div>
         )}
-        <p className="muted">{tab === 'conversations' ? `共 ${visibleConversations.length} 条会话` : `共 ${visibleUsage.length} 条调用`}</p>
+        <p className="muted">
+          {tab === 'conversations' ? `共 ${visibleConversations.length} 条会话` : tab === 'usage' ? `共 ${visibleUsage.length} 条调用` : `共 ${runs.length} 条助手任务`}
+        </p>
       </section>
     </div>
   )
@@ -1631,9 +1889,9 @@ function OpsPage() {
   }, [])
   return (
     <div className="admin-page">
-      <PageHead icon={<Activity size={22} />} title="Agent / 坏例 / 反馈" desc="查看任务执行、坏例和问答反馈。" />
+      <PageHead icon={<Activity size={22} />} title="智能助手 / 坏例 / 反馈" desc="查看助手执行记录、坏例和问答反馈。" />
       <section className="panel admin-card stack">
-        <h2>Agent 记录</h2>
+        <h2>智能助手记录</h2>
         <div className="admin-table-wrap">
           <table className="admin-table">
             <thead><tr><th>状态</th><th>目标</th></tr></thead>
@@ -1689,15 +1947,15 @@ function AnnouncePage() {
       <Toast text={toast} tone="ok" />
       <PageHead icon={<Megaphone size={22} />} title="公告" desc="发布前台可见的公告。" />
       <section className="panel admin-card stack">
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="标题" />
-        <textarea value={content} onChange={(e) => setContent(e.target.value)} placeholder="内容" />
-        <button className="btn" onClick={async () => {
+        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="标题" />
+        <Input.TextArea value={content} onChange={(e) => setContent(e.target.value)} placeholder="内容" />
+        <Button type="primary" onClick={async () => {
           await api.createAnnouncement({ title, content, published: true })
           setTitle('')
           setContent('')
           await refresh()
           setToast('公告已发布。')
-        }}>发布公告</button>
+        }}>发布公告</Button>
       </section>
       <section className="panel admin-card">
         <div className="admin-table-wrap">

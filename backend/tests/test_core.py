@@ -29,3 +29,24 @@ def test_token_and_cost_estimate():
     tokens = estimate_tokens("你好 world")
     assert tokens > 0
     assert estimate_cost(1000, 1000) > 0
+
+
+def test_cost_discounts_cached_tokens():
+    from app.services.runtime import get_runtime
+
+    runtime = get_runtime()
+    full = estimate_cost(1_000_000, 0, 0)
+    cached = estimate_cost(1_000_000, 0, 1_000_000)
+    assert cached < full
+    assert abs(cached - runtime.llm_cached_input_price_per_million) < 1e-6
+    # 缓存命中数不会超过总输入，越界按总输入截断
+    assert estimate_cost(100, 0, 999) == estimate_cost(100, 0, 100)
+
+
+def test_agent_registers_document_tools():
+    from app.services.agent import TOOL_REGISTRY
+
+    assert TOOL_REGISTRY["get_document"].risk == "read"
+    create = TOOL_REGISTRY["create_document"]
+    assert create.risk == "write"
+    assert set(create.parameters["required"]) == {"filename", "content"}

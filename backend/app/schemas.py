@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class TokenOut(BaseModel):
@@ -121,6 +121,10 @@ class DocumentOut(BaseModel):
     category: str = "未分类"
     user_id: int | None = None
     owner_email: str | None = None
+    version: int = 1
+    updated_at: datetime | None = None
+    is_owner: bool = False
+    shared_with: list[str] = []
 
     model_config = {"from_attributes": True}
 
@@ -138,6 +142,7 @@ class RagAskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     document_id: int | None = None
     model: str | None = None
+    retrieval_mode: Literal["hybrid", "semantic", "keyword"] = "hybrid"
 
 
 class Citation(BaseModel):
@@ -176,10 +181,17 @@ class BadCaseOut(BaseModel):
 
 class AgentStartRequest(BaseModel):
     goal: str = Field(min_length=1, max_length=4000)
+    parent_id: int | None = None
 
 
 class AgentApprovalRequest(BaseModel):
     approved: bool
+    second_confirm: str = ""
+
+
+class ContactOut(BaseModel):
+    id: int
+    email: EmailStr
 
 
 class AgentStepOut(BaseModel):
@@ -197,8 +209,73 @@ class AgentRunOut(BaseModel):
     goal: str
     status: str
     result: str
+    parent_id: int | None = None
     created_at: datetime
     steps: list[AgentStepOut] = []
+
+    model_config = {"from_attributes": True}
+
+
+class TaskTemplateIn(BaseModel):
+    title: str = ""
+    goal: str = Field(min_length=1, max_length=4000)
+
+
+class TaskTemplateOut(BaseModel):
+    id: int
+    title: str
+    goal: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class MemoryIn(BaseModel):
+    content: str = Field(min_length=1, max_length=500)
+
+
+class MemoryOut(BaseModel):
+    id: int
+    content: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class DocumentShareIn(BaseModel):
+    emails: list[EmailStr] = []
+
+
+class DocumentShareOut(BaseModel):
+    user_id: int
+    email: str
+
+
+class DocumentVersionOut(BaseModel):
+    id: int
+    version: int
+    filename: str
+    char_count: int
+    note: str = ""
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class DocumentVersionContent(BaseModel):
+    version: int
+    filename: str
+    content: str
+    note: str = ""
+
+
+class EvalCaseOut(BaseModel):
+    id: int
+    type: str
+    question: str
+    expect_any: list[str] = []
+    source: str = ""
+    created_at: datetime
 
     model_config = {"from_attributes": True}
 
@@ -207,9 +284,20 @@ class TodoOut(BaseModel):
     id: int
     title: str
     status: str
+    assignee_id: int | None = None
+    assignee_email: str = ""
+    due_at: datetime | None = None
+    due_notified: bool = False
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("due_at", mode="after")
+    @classmethod
+    def _as_beijing_due(cls, value: datetime | None) -> datetime | None:
+        if value is None or value.tzinfo is not None:
+            return value
+        return value.replace(tzinfo=timezone(timedelta(hours=8)))
 
 
 class UsageSummary(BaseModel):
@@ -240,9 +328,15 @@ class SettingsUpdate(BaseModel):
     llm_model_catalog: list[dict] = []
     llm_timeout_seconds: float | None = None
     llm_input_price_per_million: float | None = None
+    llm_cached_input_price_per_million: float | None = None
     llm_output_price_per_million: float | None = None
+    llm_cheap_model: str = ""
+    llm_cheap_input_price_per_million: float | None = None
+    llm_cheap_output_price_per_million: float | None = None
+    llm_economy_tasks: list[str] = []
     rag_top_k: int | None = None
     rag_min_score: float | None = None
+    rag_hybrid_alpha: float | None = None
     agent_max_steps: int | None = None
     system_prompt: str = ""
     site_name: str = ""
@@ -256,8 +350,75 @@ class SettingsUpdate(BaseModel):
     oss_endpoint: str = ""
     oss_prefix: str = ""
     oss_custom_domain: str = ""
+    smtp_host: str = ""
+    smtp_port: int | None = None
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_security: str = ""
+    webhook_url: str = ""
     clear_vision_keys: bool = False
     clear_storage_keys: bool = False
+
+
+class EmailTestRequest(BaseModel):
+    to: str = ""
+
+
+class WebhookTestRequest(BaseModel):
+    text: str = ""
+
+
+class AutomationOut(BaseModel):
+    id: int
+    title: str
+    task: str = ""
+    frequency: str = "weekly"
+    time_of_day: str = "09:00"
+    weekday: int | None = None
+    day_of_month: int | None = None
+    recipients: str = ""
+    enabled: bool = True
+    next_run_at: datetime | None = None
+    last_run_at: datetime | None = None
+    last_status: str = ""
+    last_result: str = ""
+
+    model_config = {"from_attributes": True}
+
+    @field_validator("next_run_at", "last_run_at", mode="after")
+    @classmethod
+    def _as_beijing_run(cls, value: datetime | None) -> datetime | None:
+        if value is None or value.tzinfo is not None:
+            return value
+        return value.replace(tzinfo=timezone(timedelta(hours=8)))
+
+
+class UrlIngestRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2000)
+    category: str = Field(default="网页资料", max_length=80)
+
+
+class ReminderOut(BaseModel):
+    id: int
+    title: str
+    content: str = ""
+    to_email: str = ""
+    remind_at: datetime
+    status: str = "pending"
+    channel: str = "email"
+    error: str = ""
+    sent_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+    @field_validator("remind_at", "sent_at", mode="after")
+    @classmethod
+    def _as_beijing_time(cls, value: datetime | None) -> datetime | None:
+        # 数据库用无时区的北京时间，接口输出带 +08:00 方便前端按本地时间展示
+        if value is None or value.tzinfo is not None:
+            return value
+        return value.replace(tzinfo=timezone(timedelta(hours=8)))
 
 
 class VisionConfigUpdate(BaseModel):

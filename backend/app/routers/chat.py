@@ -22,7 +22,7 @@ from app.schemas import (
 from app.security import get_current_user
 from app.services.llm import LLMError, complete, stream_complete
 from app.services.rag import retrieve, should_refuse
-from app.services.runtime import get_runtime, resolve_model
+from app.services.runtime import get_runtime, task_model
 from app.services.vision import build_vision_messages, image_uri_for_model, resolve_chat_model
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -202,7 +202,7 @@ async def chat_stream(
         for item in sorted(conversation.messages, key=lambda msg: msg.id)
         if item.role in {"user", "assistant"}
     ]
-    chosen_model = resolve_model(payload.model)
+    chosen_model = task_model("chat", payload.model)
     citations: list[dict] = []
     refused = False
     vision_data_uri = ""
@@ -394,7 +394,7 @@ async def extract_structured(
         {"role": "user", "content": payload.text},
     ]
     try:
-        result = await complete(messages, response_format={"type": "json_object"})
+        result = await complete(messages, response_format={"type": "json_object"}, model=task_model("extract"))
         parsed = ExtractResult.model_validate_json(result["content"])
     except LLMError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

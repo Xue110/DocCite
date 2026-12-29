@@ -1,13 +1,13 @@
-from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.models import Announcement, EvalRun, UsageLog, User
-from app.schemas import AnnouncementOut, EvalRunOut, UsageSummary
+from app.models import Announcement, EvalCase, EvalRun, UsageLog, User
+from app.schemas import AnnouncementOut, EvalCaseOut, EvalRunOut, UsageSummary
 from app.security import get_current_user
-from app.services.evals import run_evals
-from app.services.llm import using_mock
+from app.services.evals import generate_eval_cases, run_evals
+from app.services.llm import LLMError, using_mock
 from app.services.runtime import get_runtime
 
 router = APIRouter(prefix="/api", tags=["evals"])
@@ -64,3 +64,33 @@ async def latest_eval(user: User = Depends(get_current_user), db: AsyncSession =
         select(EvalRun).where(EvalRun.user_id == user.id).order_by(EvalRun.id.desc()).limit(1)
     )
     return result.scalar_one_or_none()
+
+
+@router.get("/evals/cases", response_model=list[EvalCaseOut])
+async def list_generated_cases(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(EvalCase).where(EvalCase.user_id == user.id).order_by(EvalCase.id.desc()))
+    return list(result.scalars())
+
+
+@router.post("/evals/cases/generate", response_model=list[EvalCaseOut])
+async def create_generated_cases(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        created = await generate_eval_cases(db, user.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return created
+
+
+@router.delete("/evals/cases/{case_id}")
+async def delete_generated_case(
+    case_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> dict:
+    result = await db.execute(select(EvalCase).where(EvalCase.id == case_id, EvalCase.user_id == user.id))
+    item = result.scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status_code=404, detail="用例不存在")
+    await db.execute(delete(EvalCase).where(EvalCase.id == case_id))
+    await db.commit()
+    return {"ok": True}

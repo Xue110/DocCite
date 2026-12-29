@@ -12,3 +12,6 @@ backend/.pgdata/
 backend/uploads/
 *.log
 .DS_Store
+
+# local work logs
+.workbuddy/

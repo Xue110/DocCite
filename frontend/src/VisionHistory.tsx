@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
+import { Button, ConfigProvider, DatePicker } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
+import dayjs, { type Dayjs } from 'dayjs'
+import 'dayjs/locale/zh-cn'
+import { Input } from 'antd'
+import { SearchSelect } from './SearchSelect'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -14,7 +20,22 @@ import {
 } from 'lucide-react'
 import { api, type VisionConfig, type VisionRecordItem } from './api'
 
+dayjs.locale('zh-cn')
+
 const PAGE_SIZE = 10
+const DATE_PICKER_THEME = {
+  token: {
+    colorPrimary: '#5b5bd6',
+    colorText: '#1a1a2e',
+    colorTextPlaceholder: '#9ba0b4',
+    colorBorder: '#dad9d2',
+    colorBgContainer: '#ffffff',
+    borderRadius: 11,
+    controlHeight: 40,
+    fontFamily: 'inherit',
+    fontSize: 13.5,
+  },
+}
 const TYPE_FALLBACK: Record<string, string> = {
   ADVANCED_GENERAL: '通用识别',
   LOGO_SEARCH: 'Logo 识别',
@@ -89,6 +110,9 @@ export default function VisionHistoryPage() {
   const currentPage = Math.min(page, totalPages)
   const visible = items.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
+  const startValue = startDate ? dayjs(startDate) : null
+  const endValue = endDate ? dayjs(endDate) : null
+
   function applyFilters(event: FormEvent) {
     event.preventDefault()
     if (startDate && endDate && startDate > endDate) {
@@ -129,69 +153,75 @@ export default function VisionHistoryPage() {
 
   return (
     <div className="page page-scroll vision-page vision-history-page">
-      <header className="page-banner">
+      <header className="page-banner vision-history-banner">
         <div>
+          <Link className="vision-back-link" to="/vision"><ArrowLeft size={14} />返回视觉助手</Link>
           <p className="eyebrow">Vision History</p>
           <h1 className="page-title"><Layers size={22} />识别历史</h1>
           <p className="banner-desc">查看全部图片识别记录，可按名称、识别类型和日期筛选。</p>
         </div>
-        <div className="vision-banner-side">
-          <Link className="btn secondary" to="/vision"><ArrowLeft size={15} />返回视觉助手</Link>
-        </div>
       </header>
 
       <section className="panel vision-panel">
-        <form className="vision-history-filters" onSubmit={applyFilters}>
-          <label className="vision-filter-field vision-filter-keyword">
-            <span>关键词</span>
-            <div className="vision-filter-input">
-              <Search size={14} />
-              <input
-                value={keyword}
-                onChange={(event) => setKeyword(event.target.value)}
-                placeholder="搜索识别结果或文件名"
-                aria-label="关键词"
+        <ConfigProvider locale={zhCN} theme={DATE_PICKER_THEME}>
+          <form className="vision-history-filters" onSubmit={applyFilters}>
+            <label className="vision-filter-field vision-filter-keyword">
+              <span>关键词</span>
+              <div className="vision-filter-input">
+                <Search size={14} />
+                <Input
+                  value={keyword}
+                  onChange={(event) => setKeyword(event.target.value)}
+                  placeholder="搜索识别结果或文件名"
+                  aria-label="关键词" />
+              </div>
+            </label>
+            <label className="vision-filter-field">
+              <span>识别类型</span>
+              <SearchSelect
+                value={detectType}
+                ariaLabel="识别类型"
+                placeholder="全部类型"
+                options={[{ value: '', label: '全部类型' }, ...types.map((item) => ({ value: item.code, label: item.name }))]}
+                onChange={setDetectType}
+              />
+            </label>
+            <div className="vision-filter-field">
+              <span>开始日期</span>
+              <DatePicker
+                className="vision-date-picker"
+                value={startValue}
+                placeholder="选择开始日期"
+                format="YYYY-MM-DD"
+                allowClear
+                disabledDate={(current: Dayjs) => Boolean(endDate) && current.isAfter(dayjs(endDate), 'day')}
+                onChange={(date) => setStartDate(date ? date.format('YYYY-MM-DD') : '')}
+                aria-label="开始日期"
               />
             </div>
-          </label>
-          <label className="vision-filter-field">
-            <span>识别类型</span>
-            <select value={detectType} onChange={(event) => setDetectType(event.target.value)} aria-label="识别类型">
-              <option value="">全部类型</option>
-              {types.map((item) => (
-                <option key={item.code} value={item.code}>{item.name}</option>
-              ))}
-            </select>
-          </label>
-          <label className="vision-filter-field">
-            <span>开始日期</span>
-            <input
-              type="date"
-              value={startDate}
-              max={endDate || undefined}
-              onChange={(event) => setStartDate(event.target.value)}
-              aria-label="开始日期"
-            />
-          </label>
-          <label className="vision-filter-field">
-            <span>结束日期</span>
-            <input
-              type="date"
-              value={endDate}
-              min={startDate || undefined}
-              onChange={(event) => setEndDate(event.target.value)}
-              aria-label="结束日期"
-            />
-          </label>
-          <div className="vision-filter-actions">
-            <button className="btn" type="submit" disabled={loading}>
-              {loading ? <LoaderCircle size={14} className="spin" /> : <Filter size={14} />}筛选
-            </button>
-            <button className="btn secondary" type="button" onClick={resetFilters} disabled={loading}>
-              <RotateCcw size={14} />重置
-            </button>
-          </div>
-        </form>
+            <div className="vision-filter-field">
+              <span>结束日期</span>
+              <DatePicker
+                className="vision-date-picker"
+                value={endValue}
+                placeholder="选择结束日期"
+                format="YYYY-MM-DD"
+                allowClear
+                disabledDate={(current: Dayjs) => Boolean(startDate) && current.isBefore(dayjs(startDate), 'day')}
+                onChange={(date) => setEndDate(date ? date.format('YYYY-MM-DD') : '')}
+                aria-label="结束日期"
+              />
+            </div>
+            <div className="vision-filter-actions">
+              <Button type="primary" htmlType="submit" disabled={loading}>
+                {loading ? <LoaderCircle size={14} className="spin" /> : <Filter size={14} />}筛选
+              </Button>
+              <Button onClick={resetFilters} disabled={loading}>
+                <RotateCcw size={14} />重置
+              </Button>
+            </div>
+          </form>
+        </ConfigProvider>
 
         {error && <p className="danger vision-error" role="alert">{error}</p>}
 
@@ -269,23 +299,17 @@ export default function VisionHistoryPage() {
 
         {items.length > PAGE_SIZE && (
           <div className="vision-history-pagination">
-            <button
-              className="btn secondary"
-              type="button"
+            <Button 
               disabled={currentPage <= 1}
-              onClick={() => setPage(Math.max(1, currentPage - 1))}
-            >
+              onClick={() => setPage(Math.max(1, currentPage - 1))}>
               <ChevronLeft size={14} />上一页
-            </button>
+            </Button>
             <span>第 {currentPage} / {totalPages} 页</span>
-            <button
-              className="btn secondary"
-              type="button"
+            <Button 
               disabled={currentPage >= totalPages}
-              onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
-            >
+              onClick={() => setPage(Math.min(totalPages, currentPage + 1))}>
               下一页<ChevronRight size={14} />
-            </button>
+            </Button>
           </div>
         )}
       </section>

@@ -24,12 +24,46 @@ def estimate_tokens(text: str) -> int:
     return max(1, chinese + other // 4)
 
 
-def estimate_cost(prompt_tokens: int, completion_tokens: int) -> float:
+def estimate_cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0, model: str | None = None) -> float:
+    """按当前单价估算一次调用费用（单位：元）。
+
+    prompt_tokens 是包含缓存命中部分的总输入，命中缓存的部分按缓存单价计费。
+    命中「便宜模型」时使用便宜模型的单价，否则使用默认模型单价。
+    """
     settings = get_runtime()
+    cheap = (settings.llm_cheap_model or "").strip()
+    if model and cheap and model == cheap and cheap != settings.llm_model:
+        input_price = settings.llm_cheap_input_price_per_million
+        output_price = settings.llm_cheap_output_price_per_million
+    else:
+        input_price = settings.llm_input_price_per_million
+        output_price = settings.llm_output_price_per_million
+    cached = max(0, min(cached_tokens, prompt_tokens))
+    uncached = max(0, prompt_tokens - cached)
     return (
-        prompt_tokens * settings.llm_input_price_per_million
-        + completion_tokens * settings.llm_output_price_per_million
+        uncached * input_price
+        + cached * settings.llm_cached_input_price_per_million
+        + completion_tokens * output_price
     ) / 1_000_000
+
+
+def _cached_tokens(usage: dict[str, Any]) -> int:
+    """从不同厂商的 usage 结构里取缓存命中的输入 token 数。"""
+    details = usage.get("prompt_tokens_details") or {}
+    if not isinstance(details, dict):
+        details = {}
+    for value in (
+        details.get("cached_tokens"),
+        usage.get("prompt_cache_hit_tokens"),
+        usage.get("cached_tokens"),
+        usage.get("cache_read_input_tokens"),
+    ):
+        try:
+            if value:
+                return int(value)
+        except (TypeError, ValueError):
+            continue
+    return 0
 
 
 def using_mock() -> bool:
@@ -144,6 +178,7 @@ async def complete(
     if using_mock():
         result = _mock_reply(messages, tools)
         result["latency_ms"] = 40
+        result["cached_tokens"] = 0
         result["cost"] = estimate_cost(result["prompt_tokens"], result["completion_tokens"])
         return result
 
@@ -182,12 +217,14 @@ async def complete(
     usage = data.get("usage") or {}
     prompt_tokens = int(usage.get("prompt_tokens") or estimate_tokens(json.dumps(messages, ensure_ascii=False)))
     completion_tokens = int(usage.get("completion_tokens") or estimate_tokens(message.get("content") or ""))
+    cached_tokens = min(_cached_tokens(usage), prompt_tokens)
     return {
         "content": message.get("content") or "",
         "tool_calls": message.get("tool_calls") or [],
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
-        "cost": estimate_cost(prompt_tokens, completion_tokens),
+        "cached_tokens": cached_tokens,
+        "cost": estimate_cost(prompt_tokens, completion_tokens, cached_tokens, chosen),
         "latency_ms": int((time.perf_counter() - started) * 1000),
         "model": data.get("model") or chosen,
     }
@@ -200,6 +237,7 @@ async def stream_complete(messages: list[dict[str, Any]], model: str | None = No
         for i in range(0, len(text), 8):
             yield {"type": "token", "content": text[i : i + 8]}
         result["latency_ms"] = 80
+        result["cached_tokens"] = 0
         result["cost"] = estimate_cost(result["prompt_tokens"], result["completion_tokens"])
         yield {"type": "done", **result}
         return
@@ -217,6 +255,7 @@ async def stream_complete(messages: list[dict[str, Any]], model: str | None = No
     collected = []
     prompt_tokens = 0
     completion_tokens = 0
+    cached_tokens = 0
     model = chosen
 
     try:
@@ -245,6 +284,7 @@ async def stream_complete(messages: list[dict[str, Any]], model: str | None = No
                     if usage:
                         prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
                         completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
+                        cached_tokens = max(cached_tokens, _cached_tokens(usage))
                     delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
                     if delta:
                         collected.append(delta)
@@ -259,12 +299,14 @@ async def stream_complete(messages: list[dict[str, Any]], model: str | None = No
         prompt_tokens = estimate_tokens(json.dumps(messages, ensure_ascii=False))
     if not completion_tokens:
         completion_tokens = estimate_tokens(content)
+    cached_tokens = min(cached_tokens, prompt_tokens)
     yield {
         "type": "done",
         "content": content,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
-        "cost": estimate_cost(prompt_tokens, completion_tokens),
+        "cached_tokens": cached_tokens,
+        "cost": estimate_cost(prompt_tokens, completion_tokens, cached_tokens, chosen),
         "latency_ms": int((time.perf_counter() - started) * 1000),
         "model": model,
         "tool_calls": [],
