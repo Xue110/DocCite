@@ -1,4 +1,5 @@
 import json
+import re
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -7,9 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import get_db
-from app.models import Conversation, Message, UsageLog, User
+from app.models import Conversation, Message, UsageLog, User, VisionEvent
 from app.schemas import (
     ChatRequest,
+    ConversationBranch,
     ConversationCreate,
     ConversationOut,
     ConversationUpdate,
@@ -21,8 +23,15 @@ from app.security import get_current_user
 from app.services.llm import LLMError, complete, stream_complete
 from app.services.rag import retrieve, should_refuse
 from app.services.runtime import get_runtime, resolve_model
+from app.services.vision import build_vision_messages, image_uri_for_model, resolve_chat_model
 
 router = APIRouter(prefix="/api", tags=["chat"])
+
+IMAGE_MARKER = re.compile(r"\n*!\[上传图片\]\([^)]*\)")
+
+
+def _strip_image_marker(content: str) -> str:
+    return IMAGE_MARKER.sub("", content).strip()
 
 
 async def _get_conversation(db: AsyncSession, user_id: int, conversation_id: int) -> Conversation:
@@ -61,6 +70,40 @@ async def create_conversation(
     return conversation
 
 
+@router.post("/conversations/{conversation_id}/branch", response_model=ConversationOut)
+async def branch_conversation(
+    conversation_id: int,
+    payload: ConversationBranch,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Conversation:
+    source = await _get_conversation(db, user.id, conversation_id)
+    history = sorted(source.messages, key=lambda item: item.id)
+    if payload.message_id is not None:
+        if not any(item.id == payload.message_id for item in history):
+            raise HTTPException(status_code=404, detail="消息不属于该对话")
+        history = [item for item in history if item.id <= payload.message_id]
+
+    title = (payload.title or "").strip() or f"分支 · {source.title}"
+    branch = Conversation(user_id=user.id, title=title[:200])
+    db.add(branch)
+    await db.flush()
+    for item in history:
+        db.add(
+            Message(
+                conversation_id=branch.id,
+                role=item.role,
+                content=item.content,
+                prompt_tokens=item.prompt_tokens,
+                completion_tokens=item.completion_tokens,
+                cost=item.cost,
+            )
+        )
+    await db.commit()
+    await db.refresh(branch)
+    return branch
+
+
 @router.patch("/conversations/{conversation_id}", response_model=ConversationOut)
 async def rename_conversation(
     conversation_id: int,
@@ -92,9 +135,37 @@ async def list_messages(
     conversation_id: int,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> list[Message]:
+) -> list[MessageOut]:
     conversation = await _get_conversation(db, user.id, conversation_id)
-    return sorted(conversation.messages, key=lambda item: item.id)
+    rows = sorted(conversation.messages, key=lambda item: item.id)
+    logs_result = await db.execute(
+        select(UsageLog)
+        .where(UsageLog.user_id == user.id, UsageLog.kind.in_(["chat", "rag"]))
+        .order_by(UsageLog.id)
+    )
+    logs = list(logs_result.scalars())
+    items: list[MessageOut] = []
+    used_logs: set[int] = set()
+    for row in rows:
+        out = MessageOut.model_validate(row)
+        if row.role == "assistant" and row.created_at is not None:
+            best = None
+            best_gap = 15.0
+            for log in logs:
+                if log.id in used_logs or log.created_at is None:
+                    continue
+                try:
+                    gap = abs((row.created_at - log.created_at).total_seconds())
+                except TypeError:
+                    continue
+                if gap < best_gap:
+                    best_gap = gap
+                    best = log
+            if best is not None:
+                used_logs.add(best.id)
+                out.latency_ms = best.latency_ms
+        items.append(out)
+    return items
 
 
 @router.post("/chat/stream")
@@ -103,6 +174,11 @@ async def chat_stream(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
+    image_url = payload.image_url.strip()
+    recognition_context = payload.recognition_context.strip()
+    stored_content = payload.content
+    if image_url and not payload.retry:
+        stored_content = f"{payload.content}\n\n![上传图片]({image_url})"
     if payload.conversation_id:
         conversation = await _get_conversation(db, user.id, payload.conversation_id)
     else:
@@ -117,19 +193,35 @@ async def chat_stream(
             await db.flush()
             conversation = await _get_conversation(db, user.id, conversation.id)
     else:
-        db.add(Message(conversation_id=conversation.id, role="user", content=payload.content))
+        db.add(Message(conversation_id=conversation.id, role="user", content=stored_content))
         await db.flush()
         conversation = await _get_conversation(db, user.id, conversation.id)
 
     history = [
-        {"role": item.role, "content": item.content}
+        {"role": item.role, "content": _strip_image_marker(item.content)}
         for item in sorted(conversation.messages, key=lambda msg: msg.id)
         if item.role in {"user", "assistant"}
     ]
     chosen_model = resolve_model(payload.model)
     citations: list[dict] = []
     refused = False
-    if payload.mode == "knowledge":
+    vision_data_uri = ""
+    if image_url:
+        chat_model, image_supported = await resolve_chat_model()
+        if image_supported:
+            try:
+                vision_data_uri = await image_uri_for_model(image_url)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=502, detail=f"读取图片失败：{exc}") from exc
+        elif not recognition_context:
+            raise HTTPException(
+                status_code=400,
+                detail="当前账号没有可用的视觉模型，请先点击「识别图片」获得识别结果，或在后台配置视觉模型",
+            )
+        chosen_model = chat_model
+    if image_url or recognition_context:
+        messages = build_vision_messages(payload.content, recognition_context, history[:-1], vision_data_uri)
+    elif payload.mode == "knowledge":
         hits = await retrieve(db, user.id, payload.content, document_id=payload.document_id)
         if should_refuse(hits):
             refused = True
@@ -168,7 +260,8 @@ async def chat_stream(
     else:
         messages = [{"role": "system", "content": get_runtime().system_prompt}] + history
     conversation_id = conversation.id
-    usage_kind = "rag" if payload.mode == "knowledge" else "chat"
+    usage_kind = "vision_chat" if (image_url or recognition_context) else ("rag" if payload.mode == "knowledge" else "chat")
+    vision_engine = "vision" if vision_data_uri else ("context" if recognition_context else "")
     await db.commit()
 
     async def events():
@@ -237,6 +330,18 @@ async def chat_stream(
                                 latency_ms=event["latency_ms"],
                             )
                         )
+                        if vision_engine:
+                            session.add(
+                                VisionEvent(
+                                    user_id=user.id,
+                                    kind="vision_chat",
+                                    engine=vision_engine,
+                                    model=event["model"],
+                                    status="ok",
+                                    latency_ms=event["latency_ms"],
+                                    detail="图文问答" if vision_data_uri else "识别上下文问答",
+                                )
+                            )
                         await session.commit()
                     done = {
                         "type": "done",
@@ -251,6 +356,22 @@ async def chat_stream(
                     }
                     yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
         except LLMError as exc:
+            if vision_engine:
+                from app.db import SessionLocal as _SessionFactory
+
+                if _SessionFactory is not None:
+                    async with _SessionFactory() as session:
+                        session.add(
+                            VisionEvent(
+                                user_id=user.id,
+                                kind="vision_chat",
+                                engine=vision_engine,
+                                model=chosen_model,
+                                status="error",
+                                detail=str(exc)[:1000],
+                            )
+                        )
+                        await session.commit()
             yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream")

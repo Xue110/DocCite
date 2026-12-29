@@ -25,6 +25,16 @@ class RuntimeConfig:
     site_name: str
     llm_models: list[str] = field(default_factory=list)
     llm_model_catalog: list[dict] = field(default_factory=list)
+    vision_engine: str = "auto"
+    vision_model: str = ""
+    baidu_vision_api_key: str = ""
+    baidu_vision_secret_key: str = ""
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
+    oss_bucket: str = ""
+    oss_endpoint: str = "oss-cn-shanghai.aliyuncs.com"
+    oss_prefix: str = "vision"
+    oss_custom_domain: str = ""
 
 
 _runtime: RuntimeConfig | None = None
@@ -46,6 +56,16 @@ def _from_env() -> RuntimeConfig:
         agent_max_steps=settings.agent_max_steps,
         system_prompt=DEFAULT_PROMPT,
         site_name=settings.app_name,
+        vision_engine=settings.vision_engine,
+        vision_model=settings.vision_model,
+        baidu_vision_api_key=settings.baidu_vision_api_key,
+        baidu_vision_secret_key=settings.baidu_vision_secret_key,
+        oss_access_key_id=settings.oss_access_key_id,
+        oss_access_key_secret=settings.oss_access_key_secret,
+        oss_bucket=settings.oss_bucket,
+        oss_endpoint=settings.oss_endpoint,
+        oss_prefix=settings.oss_prefix,
+        oss_custom_domain=settings.oss_custom_domain,
     )
 
 
@@ -187,6 +207,16 @@ def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
         agent_max_steps=int(float(values.get("agent_max_steps") or base.agent_max_steps)),
         system_prompt=values.get("system_prompt") or base.system_prompt,
         site_name=values.get("site_name") or base.site_name,
+        vision_engine=_pick(values, "vision_engine", base.vision_engine) or "auto",
+        vision_model=_pick(values, "vision_model", base.vision_model),
+        baidu_vision_api_key=_pick(values, "baidu_vision_api_key", base.baidu_vision_api_key),
+        baidu_vision_secret_key=_pick(values, "baidu_vision_secret_key", base.baidu_vision_secret_key),
+        oss_access_key_id=_pick(values, "oss_access_key_id", base.oss_access_key_id),
+        oss_access_key_secret=_pick(values, "oss_access_key_secret", base.oss_access_key_secret),
+        oss_bucket=_pick(values, "oss_bucket", base.oss_bucket),
+        oss_endpoint=_pick(values, "oss_endpoint", base.oss_endpoint) or base.oss_endpoint,
+        oss_prefix=_pick(values, "oss_prefix", base.oss_prefix) or "vision",
+        oss_custom_domain=_pick(values, "oss_custom_domain", base.oss_custom_domain),
     )
     return _runtime
 
@@ -227,9 +257,29 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         "agent_max_steps": str(current.agent_max_steps),
         "system_prompt": current.system_prompt,
         "site_name": current.site_name,
+        "vision_engine": current.vision_engine,
+        "vision_model": current.vision_model,
+        "baidu_vision_api_key": current.baidu_vision_api_key,
+        "baidu_vision_secret_key": current.baidu_vision_secret_key,
+        "oss_access_key_id": current.oss_access_key_id,
+        "oss_access_key_secret": current.oss_access_key_secret,
+        "oss_bucket": current.oss_bucket,
+        "oss_endpoint": current.oss_endpoint,
+        "oss_prefix": current.oss_prefix,
+        "oss_custom_domain": current.oss_custom_domain,
     }
+    SECRET_KEYS = {
+        "llm_api_key",
+        "baidu_vision_api_key",
+        "baidu_vision_secret_key",
+        "oss_access_key_id",
+        "oss_access_key_secret",
+    }
+    CONTROL_KEYS = {"clear_api_key", "clear_vision_keys", "clear_storage_keys"}
     for key, value in payload.items():
-        if key == "llm_api_key" and value.strip() == "":
+        if key in CONTROL_KEYS:
+            continue
+        if key in SECRET_KEYS and value.strip() == "":
             continue
         merged[key] = value
     if "llm_model_catalog" in payload:
@@ -238,6 +288,12 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         merged["llm_models"] = json.dumps(enabled_model_ids(catalog, merged.get("llm_model") or current.llm_model), ensure_ascii=False)
     if payload.get("clear_api_key") == "true":
         merged["llm_api_key"] = ""
+    if payload.get("clear_vision_keys") == "true":
+        merged["baidu_vision_api_key"] = ""
+        merged["baidu_vision_secret_key"] = ""
+    if payload.get("clear_storage_keys") == "true":
+        merged["oss_access_key_id"] = ""
+        merged["oss_access_key_secret"] = ""
     for key, value in merged.items():
         row = await db.get(SystemSetting, key)
         if row is None:
@@ -266,4 +322,21 @@ def public_settings() -> dict:
         "system_prompt": runtime.system_prompt,
         "site_name": runtime.site_name,
         "mock_llm": not runtime.llm_api_key.strip(),
+        "vision_engine": runtime.vision_engine,
+        "vision_model": runtime.vision_model,
+        "baidu_vision_api_key_masked": mask_secret(runtime.baidu_vision_api_key),
+        "baidu_vision_secret_key_masked": mask_secret(runtime.baidu_vision_secret_key),
+        "baidu_vision_configured": bool(runtime.baidu_vision_api_key.strip() and runtime.baidu_vision_secret_key.strip()),
+        "oss_access_key_id_masked": mask_secret(runtime.oss_access_key_id),
+        "oss_access_key_secret_masked": mask_secret(runtime.oss_access_key_secret),
+        "oss_bucket": runtime.oss_bucket,
+        "oss_endpoint": runtime.oss_endpoint,
+        "oss_prefix": runtime.oss_prefix,
+        "oss_custom_domain": runtime.oss_custom_domain,
+        "oss_configured": bool(
+            runtime.oss_access_key_id.strip()
+            and runtime.oss_access_key_secret.strip()
+            and runtime.oss_bucket.strip()
+            and runtime.oss_endpoint.strip()
+        ),
     }

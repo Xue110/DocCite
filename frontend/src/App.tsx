@@ -2,17 +2,25 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { Link, NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import {
   Bot,
+  Camera,
+  Check,
   ChevronDown,
   ChevronRight,
+  Clock3,
+  Copy,
   FileText,
   Gauge,
+  GitBranch,
   Home,
+  ImagePlus,
+  Layers,
   Library,
   LoaderCircle,
   LogOut,
   MessageSquare,
   Pencil,
   Plus,
+  Quote,
   RotateCcw,
   Search,
   Send,
@@ -21,9 +29,12 @@ import {
   Square,
   Trash2,
   Upload,
+  UploadCloud,
   X,
+  Zap,
 } from 'lucide-react'
 import { AdminApp } from './admin'
+import VisionPage from './Vision'
 import { Markdown } from './Markdown'
 import { References } from './References'
 import {
@@ -44,15 +55,39 @@ import {
   type ExtractResult,
   type Message,
   type RagAnswer,
+  type StreamEvent,
   type TodoItem,
   type UsageSummary,
   type UserInfo,
+  type VisionConfig,
+  type VisionRecordItem,
+  type VisionResult,
 } from './api'
 
 function formatAnswerTime(latencyMs: number) {
   const seconds = Math.max(0, latencyMs) / 1000
   if (seconds < 60) return `回答用时 ${seconds.toFixed(1)}s`
   return `回答用时 ${(seconds / 60).toFixed(1)}m`
+}
+
+const META_STORAGE_KEY = 'doccite_chat_message_meta'
+
+type MessageMeta = {
+  latency_ms?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  cost?: number
+  citations?: RagAnswer['citations']
+}
+type QuoteRef = { id: number; source: string; text: string }
+
+function loadMessageMeta(): Record<number, MessageMeta> {
+  try {
+    const raw = localStorage.getItem(META_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
 }
 
 function AuthPage() {
@@ -86,23 +121,57 @@ function AuthPage() {
 
   return (
     <div className="auth-wrap">
-      <form className="panel auth-card stack" onSubmit={onSubmit}>
-        <div className="brand"><span className="brand-mark"><Sparkles size={20} /></span>DocCite</div>
-        <div className="row">
-          <button className={`btn ${portal === 'user' ? '' : 'secondary'}`} type="button" onClick={() => { setPortal('user'); setEmail('demo@example.com'); setPassword('demo1234'); setMode('login') }}><Home size={16} />前台登录</button>
-          <button className={`btn ${portal === 'admin' ? '' : 'secondary'}`} type="button" onClick={() => { setPortal('admin'); setEmail('admin@example.com'); setPassword('admin1234'); setMode('login') }}><Shield size={16} />后台登录</button>
-        </div>
-        <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="邮箱" />
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码，至少 6 位" />
-        {error && <div className="danger">{error}</div>}
-        <button className="btn" disabled={loading}><Sparkles size={16} />{loading ? '处理中...' : mode === 'register' ? '注册并进入' : '登录'}</button>
-        {portal === 'user' && (
-          <button className="btn secondary" type="button" onClick={() => setMode(mode === 'register' ? 'login' : 'register')}>
-            {mode === 'register' ? '已有账号，去登录' : '没有账号，去注册'}
-          </button>
-        )}
-        <p className="muted">demo / editor / admin @example.com</p>
-      </form>
+      <div className="auth-layout">
+        <section className="auth-showcase">
+          <div className="brand">
+            <span className="brand-mark"><Sparkles size={21} /></span>
+            <div>DocCite<span>Enterprise Knowledge Platform</span></div>
+          </div>
+          <div>
+            <span className="auth-showcase-kicker"><Sparkles size={13} /> 企业文档问答平台</span>
+            <h2>让每一份知识<br />都能被准确回答</h2>
+            <p className="auth-showcase-lead">
+              统一检索共享与个人文档，回答可溯源到原文段落；模型、权限与调用审计集中在后台治理。
+            </p>
+            <div className="auth-feature-list">
+              <div className="auth-feature"><Check size={15} /> 引用可回原文，回答有据可查</div>
+              <div className="auth-feature"><Shield size={15} /> 个人文档隔离，后台按权限码控制</div>
+              <div className="auth-feature"><Bot size={15} /> 受控 Agent，写入动作先确认</div>
+            </div>
+          </div>
+          <div className="auth-showcase-foot">DocCite · 员工工作台 &amp; 管理控制台</div>
+        </section>
+        <section className="auth-form-side">
+          <form className="panel auth-card stack" onSubmit={onSubmit}>
+            <div>
+              <p className="eyebrow">Welcome back</p>
+              <h1 className="auth-heading">{portal === 'admin' ? '管理控制台登录' : '登录工作台'}</h1>
+              <p className="auth-sub">使用企业账号继续，或切换下方入口。</p>
+            </div>
+            <div className="auth-portal-tabs">
+              <button className={portal === 'user' ? 'active' : ''} type="button" onClick={() => { setPortal('user'); setEmail('demo@example.com'); setPassword('demo1234'); setMode('login') }}><Home size={15} />前台登录</button>
+              <button className={portal === 'admin' ? 'active' : ''} type="button" onClick={() => { setPortal('admin'); setEmail('admin@example.com'); setPassword('admin1234'); setMode('login') }}><Shield size={15} />后台登录</button>
+            </div>
+            <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="邮箱" />
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码，至少 6 位" />
+            {error && <div className="auth-error">{error}</div>}
+            <button className="btn auth-primary" disabled={loading}><Sparkles size={16} />{loading ? '处理中...' : mode === 'register' ? '注册并进入' : '登录'}</button>
+            {portal === 'user' && (
+              <button className="btn secondary" type="button" onClick={() => setMode(mode === 'register' ? 'login' : 'register')}>
+                {mode === 'register' ? '已有账号，去登录' : '没有账号，去注册'}
+              </button>
+            )}
+            <div className="auth-demo">
+              <span className="auth-demo-label">演示账号 · 点击填入</span>
+              <div className="auth-demo-accounts">
+                <button type="button" onClick={() => { setPortal('user'); setEmail('demo@example.com'); setPassword('demo1234'); setMode('login') }}>demo 员工</button>
+                <button type="button" onClick={() => { setPortal('user'); setEmail('editor@example.com'); setPassword('editor1234'); setMode('login') }}>editor 编辑</button>
+                <button type="button" onClick={() => { setPortal('admin'); setEmail('admin@example.com'); setPassword('admin1234'); setMode('login') }}>admin 管理员</button>
+              </div>
+            </div>
+          </form>
+        </section>
+      </div>
     </div>
   )
 }
@@ -130,13 +199,15 @@ function Shell({ children, user }: { children: ReactNode; user: UserInfo | null 
           </div>
         </div>
         <nav className="nav">
+          <div className="nav-label">工作空间</div>
           {can(user, 'portal.home') && <NavLink to="/home"><Home size={16} />首页</NavLink>}
           {can(user, 'chat.use') && <NavLink to="/chat"><MessageSquare size={16} />智能问答</NavLink>}
+          {can(user, 'vision.use') && <NavLink to="/vision"><Camera size={16} />视觉助手</NavLink>}
           {can(user, 'knowledge.ask') && <NavLink to="/knowledge"><Library size={16} />知识问答</NavLink>}
           {can(user, 'docs.manage') && <NavLink to="/docs"><FileText size={16} />我的文档</NavLink>}
           {can(user, 'agent.use') && <NavLink to="/agent"><Bot size={16} />受控 Agent</NavLink>}
           {can(user, 'evals.view') && <NavLink to="/evals"><Gauge size={16} />评测与费用</NavLink>}
-          {canAdmin(user) && <NavLink to="/admin"><Shield size={16} />管理后台</NavLink>}
+          {canAdmin(user) && <><div className="nav-label">系统管理</div><NavLink to="/admin"><Shield size={16} />管理后台</NavLink></>}
         </nav>
         <div className="sidebar-foot">
           <span className="model-chip">{mock ? '演示模型' : model || '真实模型'}</span>
@@ -160,8 +231,9 @@ function HomePage() {
     <div className="page page-scroll">
       <header className="page-banner">
         <div>
-          <p className="eyebrow">DocCite</p>
+          <p className="eyebrow">Workspace</p>
           <h1 className="page-title"><Home size={22} />工作台</h1>
+          <p className="banner-desc">企业知识随问随答，让每一次检索都有出处。</p>
         </div>
       </header>
       <div className="kpi">
@@ -171,7 +243,8 @@ function HomePage() {
         <div className="kpi-card"><div className="muted">公告</div><strong>{announcements.length}</strong></div>
       </div>
       <div className="shortcut-grid">
-        <Link className="shortcut" to="/chat"><span className="shortcut-icon"><MessageSquare size={18} /></span><strong>智能问答</strong><span className="muted">通用对话或知识库</span></Link>
+        <Link className="shortcut" to="/chat"><span className="shortcut-icon"><MessageSquare size={18} /></span><strong>智能问答</strong><span className="muted">通用对话或图片问答</span></Link>
+        <Link className="shortcut" to="/vision"><span className="shortcut-icon"><Camera size={18} /></span><strong>视觉助手</strong><span className="muted">上传图片直接检测</span></Link>
         <Link className="shortcut" to="/knowledge"><span className="shortcut-icon"><Library size={18} /></span><strong>知识问答</strong><span className="muted">引用可回原文</span></Link>
         <Link className="shortcut" to="/docs"><span className="shortcut-icon"><FileText size={18} /></span><strong>我的文档</strong><span className="muted">上传个人资料</span></Link>
         <Link className="shortcut" to="/agent"><span className="shortcut-icon"><Bot size={18} /></span><strong>受控 Agent</strong><span className="muted">写入前需确认</span></Link>
@@ -206,11 +279,12 @@ function ChatPage() {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [activeId, setActiveId] = useState<number | undefined>()
   const [messages, setMessages] = useState<Message[]>([])
+  const [messageMeta, setMessageMeta] = useState<Record<number, MessageMeta>>(loadMessageMeta)
   const [input, setInput] = useState('')
   const [draft, setDraft] = useState('')
   const [status, setStatus] = useState<'idle' | 'loading' | 'streaming' | 'error'>('idle')
   const [error, setError] = useState('')
-  const [usage, setUsage] = useState('')
+  const [notice, setNotice] = useState('')
   const [extract, setExtract] = useState<ExtractResult | null>(null)
   const [query, setQuery] = useState('')
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -219,16 +293,185 @@ function ChatPage() {
   const [model, setModel] = useState('')
   const [models, setModels] = useState<string[]>([])
   const [citations, setCitations] = useState<RagAnswer['citations']>([])
+  const [quotes, setQuotes] = useState<QuoteRef[]>([])
+  const [selectionPopover, setSelectionPopover] = useState<{ text: string; role: string; x: number; y: number } | null>(null)
+  const [visionConfig, setVisionConfig] = useState<VisionConfig | null>(null)
+  const [detectType, setDetectType] = useState('ADVANCED_GENERAL')
+  const [imageUrl, setImageUrl] = useState('')
+  const [imageName, setImageName] = useState('')
+  const [visionResult, setVisionResult] = useState<VisionResult | null>(null)
+  const [visionHistory, setVisionHistory] = useState<VisionRecordItem[]>([])
+  const [visionPanel, setVisionPanel] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [detecting, setDetecting] = useState(false)
+  const [visionError, setVisionError] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const fileRef = useRef<HTMLInputElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const logRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const noticeTimer = useRef<number | null>(null)
+  const quoteSeq = useRef(0)
   const busy = status === 'loading' || status === 'streaming'
   const visibleConversations = conversations.filter((item) => item.title.toLowerCase().includes(query.trim().toLowerCase()))
+
+  useEffect(() => () => {
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+  }, [])
+
+  function showNotice(text: string) {
+    setNotice(text)
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 3600)
+  }
+
+  function patchMessageMeta(id: number, patch: MessageMeta) {
+    setMessageMeta((prev) => {
+      const next = { ...prev, [id]: { ...prev[id], ...patch } }
+      try {
+        localStorage.setItem(META_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore storage quota errors */
+      }
+      return next
+    })
+  }
+
+  function addQuote(text: string, source: string) {
+    const clean = text.trim().slice(0, 600)
+    if (!clean) return
+    quoteSeq.current += 1
+    setQuotes((prev) => [...prev, { id: quoteSeq.current, source, text: clean }].slice(-5))
+    setSelectionPopover(null)
+    window.getSelection()?.removeAllRanges()
+    inputRef.current?.focus()
+  }
+
+  function handleSelection() {
+    const selection = window.getSelection()
+    const text = selection?.toString().trim() || ''
+    if (text.length < 2 || !logRef.current) { setSelectionPopover(null); return }
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+    if (!range || range.collapsed) { setSelectionPopover(null); return }
+    const startNode = range.startContainer
+    const element = startNode.nodeType === 1 ? (startNode as Element) : startNode.parentElement
+    const bubble = element?.closest('.bubble')
+    if (!bubble || !logRef.current.contains(bubble)) { setSelectionPopover(null); return }
+    const rect = range.getBoundingClientRect()
+    const logRect = logRef.current.getBoundingClientRect()
+    const x = Math.max(70, Math.min(logRect.width - 70, rect.left - logRect.left + rect.width / 2))
+    const y = Math.max(44, rect.top - logRect.top - 8)
+    setSelectionPopover({ text, role: bubble.classList.contains('user') ? '我' : '助手', x, y })
+  }
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      showNotice('已复制到剪贴板')
+    } catch {
+      showNotice('复制失败，请手动选择文本')
+    }
+  }
+
+  async function branchFrom(messageId?: number) {
+    if (!activeId || busy) return
+    try {
+      const created = await api.branchConversation(activeId, messageId)
+      setConversations(await api.conversations())
+      setActiveId(created.id)
+      setMessages(await api.messages(created.id))
+      setDraft('')
+      setQuotes([])
+      setExtract(null)
+      setCitations([])
+      setError('')
+      setSelectionPopover(null)
+      showNotice(`已创建分支「${created.title}」，可继续提问`)
+      inputRef.current?.focus()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '分支失败')
+    }
+  }
 
   async function refreshList() {
     setConversations(await api.conversations())
   }
 
+  const selectedType = visionConfig?.types.find((item) => item.code === detectType)
+  const recognitionSummary = visionResult?.items?.length
+    ? `识别类型：${selectedType?.name || visionResult.detect_type}；检测到：${visionResult.items
+        .slice(0, 5)
+        .map((item) => `${item.name}(${Math.round(item.score * 1000) / 10}%)`)
+        .join('、')}`
+    : ''
+
+  async function handleImageFile(file: File) {
+    if (!file.type.startsWith('image/')) {
+      setVisionError('请选择图片文件（JPG / PNG / WEBP / BMP / GIF）')
+      return
+    }
+    setUploading(true)
+    setVisionError('')
+    try {
+      const uploaded = await api.uploadVisionImage(file)
+      setImageUrl(uploaded.url)
+      setImageName(uploaded.filename)
+      setVisionResult(null)
+      setVisionPanel(true)
+      showNotice('图片已上传到对象存储')
+    } catch (err) {
+      setVisionError(err instanceof Error ? err.message : '图片上传失败')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function runDetect() {
+    if (!imageUrl || detecting) return
+    setDetecting(true)
+    setVisionError('')
+    try {
+      const data = await api.detectVision({ image_url: imageUrl, detect_type: detectType })
+      setVisionResult(data)
+      setVisionHistory(await api.visionHistory())
+      showNotice(`识别完成 · ${data.engine} · ${data.items.length} 条结果`)
+    } catch (err) {
+      setVisionError(err instanceof Error ? err.message : '识别失败')
+    } finally {
+      setDetecting(false)
+    }
+  }
+
+  function restoreRecord(item: VisionRecordItem) {
+    setImageUrl(item.image_url)
+    setImageName('')
+    setDetectType(item.detect_type)
+    setVisionResult({
+      id: item.id,
+      image_url: item.image_url,
+      detect_type: item.detect_type,
+      engine: item.engine,
+      items: item.items,
+      log_id: '',
+      latency_ms: 0,
+      created_at: item.created_at,
+    })
+    setVisionPanel(true)
+    setVisionError('')
+  }
+
+  function clearImage() {
+    setImageUrl('')
+    setImageName('')
+    setVisionResult(null)
+    setVisionError('')
+  }
+
   useEffect(() => { refreshList().catch((err) => setError(err.message)) }, [])
+  useEffect(() => {
+    api.visionConfig().then(setVisionConfig).catch((err) => setVisionError(err.message))
+    api.visionHistory().then(setVisionHistory).catch(() => undefined)
+  }, [])
   useEffect(() => {
     api.meta().then((meta) => {
       setModels(meta.models || [])
@@ -243,6 +486,8 @@ function ChatPage() {
     setActiveId(id)
     setExtract(null)
     setCitations([])
+    setQuotes([])
+    setSelectionPopover(null)
     setError('')
     setMessages(await api.messages(id))
   }
@@ -252,49 +497,76 @@ function ChatPage() {
     setActiveId(undefined)
     setMessages([])
     setDraft('')
-    setUsage('')
     setExtract(null)
     setCitations([])
+    setQuotes([])
+    setSelectionPopover(null)
     setError('')
     setStatus('idle')
   }
 
   async function send(retry = false, preset?: string) {
-    const content = (preset ?? (retry ? (messages.filter((item) => item.role === 'user').at(-1)?.content || input) : input)).trim()
-    if (!content || busy) return
+    const base = (preset ?? (retry ? (messages.filter((item) => item.role === 'user').at(-1)?.content || input) : input)).trim()
+    if (!base || busy) return
+    const quotedBlock = !retry && quotes.length
+      ? quotes.map((q) => `> 引用${q.source}：${q.text.replace(/\n/g, ' ')}`).join('\n') + '\n\n'
+      : ''
+    const content = (quotedBlock + base).trim()
+    const sendImage = retry ? '' : imageUrl
+    const sendContext = retry ? '' : recognitionSummary
+    const optimisticContent = sendImage ? `${content}\n\n![上传图片](${sendImage})` : content
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    let doneEvent: Extract<StreamEvent, { type: 'done' }> | undefined
     setStatus('loading')
     setError('')
     setDraft('')
     if (!retry) {
-      setMessages((prev) => [...prev, { id: Date.now(), role: 'user', content, prompt_tokens: 0, completion_tokens: 0, cost: 0 }])
+      setMessages((prev) => [...prev, { id: Date.now(), role: 'user', content: optimisticContent, prompt_tokens: 0, completion_tokens: 0, cost: 0 }])
       setInput('')
     }
     try {
-      await streamChat({ conversation_id: activeId, content, retry, mode, model }, (event) => {
-        if (event.type === 'token') {
-          setStatus('streaming')
-          setDraft((prev) => prev + event.content)
-        }
-        if (event.type === 'error') {
-          setStatus('error')
-          setError(event.message)
-        }
-        if (event.type === 'done') {
-          setActiveId(event.conversation_id)
-          setCitations(event.citations || [])
-          setUsage(formatAnswerTime(event.latency_ms))
-        }
-      }, controller.signal)
+      await streamChat(
+        { conversation_id: activeId, content, retry, mode, model, image_url: sendImage, recognition_context: sendContext },
+        (event) => {
+          if (event.type === 'token') {
+            setStatus('streaming')
+            setDraft((prev) => prev + event.content)
+          }
+          if (event.type === 'error') {
+            setStatus('error')
+            setError(event.message)
+          }
+          if (event.type === 'done') {
+            doneEvent = event
+            setActiveId(event.conversation_id)
+            setCitations(event.citations || [])
+          }
+        },
+        controller.signal,
+      )
       const list = await api.conversations()
       setConversations(list)
-      const current = activeId || list[0]?.id
+      const current = doneEvent?.conversation_id || activeId || list[0]?.id
       if (current) {
+        const refreshed = await api.messages(current)
         setActiveId(current)
-        setMessages(await api.messages(current))
+        setMessages(refreshed)
+        if (doneEvent) {
+          const assistant = [...refreshed].reverse().find((item) => item.role === 'assistant')
+          if (assistant) {
+            patchMessageMeta(assistant.id, {
+              latency_ms: doneEvent.latency_ms,
+              prompt_tokens: doneEvent.prompt_tokens,
+              completion_tokens: doneEvent.completion_tokens,
+              cost: doneEvent.cost,
+              citations: doneEvent.citations || [],
+            })
+          }
+        }
       }
+      if (!retry) setQuotes([])
       setDraft('')
       setStatus('idle')
     } catch (err) {
@@ -360,7 +632,10 @@ function ChatPage() {
                     }}
                   />
                 ) : (
-                  <button className="conv-open" onClick={() => openConversation(item.id)}>{item.title}</button>
+                  <button className="conv-open" onClick={() => openConversation(item.id)}>
+                    {item.title.startsWith('分支 · ') && <GitBranch size={12} className="conv-branch-icon" />}
+                    {item.title}
+                  </button>
                 )}
                 <div className="conv-tools">
                   <button type="button" title="重命名" onClick={() => { setEditingId(item.id); setEditingTitle(item.title) }}><Pencil size={13} /></button>
@@ -379,39 +654,70 @@ function ChatPage() {
           </div>
         </aside>
         <section className="panel chat-main">
-          <div className="chat-log" ref={logRef}>
-            {messages.length === 0 && !draft && (
-              <div className="empty-hint">
-                <MessageSquare size={28} />
-                <strong>开始一段新对话</strong>
-                <p>可以直接提问，也可以先试下面这些。</p>
-                <div className="prompt-row">
-                  {['用三句话介绍 DocCite', '检索不到资料时应该怎么做', '帮我列一个评测检查清单'].map((item) => (
-                    <button key={item} type="button" onClick={() => send(false, item)}>{item}</button>
-                  ))}
+          {notice && <div className="chat-notice"><Check size={14} />{notice}</div>}
+          <div className="chat-log-area">
+            <div className="chat-log" ref={logRef} onMouseUp={handleSelection}>
+              {messages.length === 0 && !draft && (
+                <div className="empty-hint">
+                  <MessageSquare size={28} />
+                  <strong>开始一段新对话</strong>
+                  <p>可以直接提问，也可以先试下面这些。</p>
+                  <div className="prompt-row">
+                    {['用三句话介绍 DocCite', '检索不到资料时应该怎么做', '帮我列一个评测检查清单'].map((item) => (
+                      <button key={item} type="button" onClick={() => send(false, item)}>{item}</button>
+                    ))}
+                  </div>
+                  <p className="hint-line">小技巧：选中文字可引用 · 悬停消息可分支对话</p>
                 </div>
+              )}
+              {messages.map((item, index) => {
+                const meta = messageMeta[item.id]
+                const isLastAssistant = item.role === 'assistant' && index === messages.length - 1
+                const refs = meta?.citations?.length ? meta.citations : (isLastAssistant && citations.length ? citations : [])
+                return (
+                  <div key={item.id} className={`bubble ${item.role}`}>
+                    <span className="bubble-role">{item.role === 'user' ? '我' : '助手'}</span>
+                    <Markdown content={item.content} />
+                    {refs.length > 0 && <References items={refs} />}
+                    {item.role === 'assistant' && (
+                      <div className="bubble-foot">
+                        {(meta?.latency_ms ?? item.latency_ms) ? (
+                          <span className="bubble-metric"><Clock3 size={12} />{formatAnswerTime((meta?.latency_ms ?? item.latency_ms) || 0)}</span>
+                        ) : null}
+                        {meta?.prompt_tokens ? (
+                          <span className="bubble-metric">{(meta.prompt_tokens || 0) + (meta.completion_tokens || 0)} tokens</span>
+                        ) : null}
+                        <div className="bubble-actions">
+                          <button type="button" className="bubble-action" title="引用这条消息" onClick={() => addQuote(item.content, '助手')}><Quote size={12} />引用</button>
+                          <button type="button" className="bubble-action" title="复制内容" onClick={() => copyText(item.content)}><Copy size={12} />复制</button>
+                          {activeId && (
+                            <button type="button" className="bubble-action" title="从这条消息分支对话" onClick={() => branchFrom(item.id)}><GitBranch size={12} />分支</button>
+                          )}
+                          {isLastAssistant && (
+                            <button type="button" className="bubble-action" title="重新生成回答" disabled={busy} onClick={() => send(true)}><RotateCcw size={12} />重生成</button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+              {draft && (
+                <div className="bubble assistant streaming">
+                  <span className="bubble-role">助手</span>
+                  <Markdown content={draft} />
+                </div>
+              )}
+              {status === 'loading' && <p className="muted typing"><LoaderCircle size={14} className="spin" /> {mode === 'knowledge' ? '正在检索知识库...' : '正在连接模型...'}</p>}
+            </div>
+            {selectionPopover && (
+              <div className="quote-popover" style={{ left: selectionPopover.x, top: selectionPopover.y }}>
+                <span>引用选中内容</span>
+                <button type="button" onClick={() => addQuote(selectionPopover.text, `来自${selectionPopover.role}`)}>引用</button>
               </div>
             )}
-            {messages.map((item, index) => {
-              const showReferences = item.role === 'assistant' && index === messages.length - 1 && citations.length > 0
-              return (
-                <div key={item.id} className={`bubble ${item.role}`}>
-                  <span className="bubble-role">{item.role === 'user' ? '我' : '助手'}</span>
-                  {item.role === 'assistant' ? <Markdown content={item.content} /> : item.content}
-                  {showReferences && <References items={citations} />}
-                </div>
-              )
-            })}
-            {draft && (
-              <div className="bubble assistant streaming">
-                <span className="bubble-role">助手</span>
-                <Markdown content={draft} />
-              </div>
-            )}
-            {status === 'loading' && <p className="muted typing"><LoaderCircle size={14} className="spin" /> {mode === 'knowledge' ? '正在检索知识库...' : '正在连接模型...'}</p>}
           </div>
           {error && <p className="danger">{error}</p>}
-          {usage && <p className="muted usage-line">{usage}</p>}
           {extract && (
             <div className="extract-card">
               <strong>{extract.title}</strong>
@@ -420,11 +726,150 @@ function ChatPage() {
               <p>待办：{extract.action_items.join('；')}</p>
             </div>
           )}
+          <div className="chat-vision">
+            <div className="chat-vision-bar">
+              <button type="button" className={`icon-btn ${visionPanel ? 'on' : ''}`} onClick={() => setVisionPanel((value) => !value)}><ImagePlus size={15} />图片</button>
+              {imageUrl ? (
+                <>
+                  <img className="vision-attach-thumb" src={imageUrl} alt="上传的图片" />
+                  <span className="chat-vision-name">{imageName || '已上传图片'}</span>
+                  {recognitionSummary && <span className="vision-ctx-flag"><Check size={12} />已识别 {visionResult?.items.length} 条</span>}
+                  <button className="icon-btn" type="button" title="移除图片" onClick={clearImage}><X size={14} /></button>
+                </>
+              ) : (
+                <span className="muted chat-vision-hint">上传图片并识别，回答会带上图片与识别结果</span>
+              )}
+            </div>
+            {visionPanel && (
+              <div className="chat-vision-panel">
+                {visionConfig && !visionConfig.oss_ready && (
+                  <p className="vision-notice">对象存储未配置，请在后台「图片存储」填写 OSS 凭证后再上传图片。</p>
+                )}
+                {visionConfig?.active_engine === 'unconfigured' && (
+                  <p className="vision-notice">真实识别引擎未就绪：请在后台配置百度视觉密钥或可用的视觉模型，配置前不会产生识别结果。</p>
+                )}
+                <div className="vision-types">
+                  {(visionConfig?.types || []).map((item) => (
+                    <button
+                      type="button"
+                      key={item.code}
+                      className={`vision-type-pill ${detectType === item.code ? 'active' : ''}`}
+                      title={item.desc}
+                      onClick={() => setDetectType(item.code)}
+                    >{item.name}</button>
+                  ))}
+                </div>
+                <div
+                  className={`vision-dropzone chat-vision-drop ${dragging ? 'dragging' : ''} ${imageUrl ? 'has-image' : ''}`}
+                  onClick={() => fileRef.current?.click()}
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setDragging(false)
+                    const file = e.dataTransfer.files?.[0]
+                    if (file) void handleImageFile(file)
+                  }}
+                >
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      if (file) void handleImageFile(file)
+                      e.target.value = ''
+                    }}
+                  />
+                  {uploading ? (
+                    <span className="vision-drop-hint"><LoaderCircle size={22} className="spin" /><strong>正在上传到对象存储...</strong></span>
+                  ) : imageUrl ? (
+                    <img className="chat-vision-preview" src={imageUrl} alt="图片预览" />
+                  ) : (
+                    <span className="vision-drop-hint"><UploadCloud size={22} /><strong>点击、拖拽或粘贴图片</strong><span>JPG / PNG / WEBP，最大 10MB</span></span>
+                  )}
+                </div>
+                <div className="chat-vision-actions">
+                  <button
+                    className="btn secondary"
+                    type="button"
+                    disabled={!imageUrl || detecting || visionConfig?.active_engine === 'unconfigured'}
+                    onClick={() => void runDetect()}
+                  ><Zap size={14} />{detecting ? '识别中...' : '识别图片'}</button>
+                  {visionResult && <span className="muted">引擎 {visionResult.engine} · {visionResult.latency_ms}ms</span>}
+                  <button className="text-link" type="button" onClick={() => setVisionPanel(false)}>收起</button>
+                </div>
+                {visionError && <p className="danger">{visionError}</p>}
+                {visionResult && visionResult.items.length > 0 && (
+                  <div className="vision-result-list">
+                    {visionResult.items.map((item, index) => (
+                      <div className="vision-result-card" key={`${item.name}-${index}`}>
+                        <div className="vision-result-top">
+                          <span className="vision-rank">#{index + 1}</span>
+                          <strong>{item.name}</strong>
+                          {item.root && <span className="vision-root">{item.root}</span>}
+                          <span className="vision-score">{Math.round(item.score * 1000) / 10}%</span>
+                        </div>
+                        <div className="vision-bar"><i style={{ width: `${Math.max(2, Math.round(item.score * 100))}%` }} /></div>
+                        {item.description && <p className="vision-desc">{item.description}</p>}
+                        {item.baike_url && <a className="vision-link" href={item.baike_url} target="_blank" rel="noreferrer">查看百科</a>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {visionHistory.length > 0 && (
+                  <div className="chat-vision-history">
+                    <div className="chat-vision-history-head"><Layers size={13} />识别历史</div>
+                    <div className="vision-history-list">
+                      {visionHistory.map((item) => (
+                        <div className="vision-history-item" key={item.id}>
+                          <button type="button" onClick={() => restoreRecord(item)}>
+                            <img src={item.image_url} alt="" />
+                            <span><strong>{item.items[0]?.name || item.detect_type}</strong><small>{item.engine} · {item.created_at.slice(5, 16).replace('T', ' ')}</small></span>
+                          </button>
+                          <button className="icon-btn" type="button" title="删除记录" onClick={async () => {
+                            try {
+                              await api.deleteVisionRecord(item.id)
+                              setVisionHistory((prev) => prev.filter((row) => row.id !== item.id))
+                            } catch (err) {
+                              setVisionError(err instanceof Error ? err.message : '删除失败')
+                            }
+                          }}><Trash2 size={13} /></button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <div className="composer">
+            {quotes.length > 0 && (
+              <div className="quote-strip">
+                {quotes.map((q) => (
+                  <div className="quote-chip" key={q.id}>
+                    <Quote size={13} />
+                    <span className="quote-source">{q.source}</span>
+                    <span className="quote-text">{q.text}</span>
+                    <button className="icon-btn" type="button" title="移除引用" onClick={() => setQuotes((prev) => prev.filter((item) => item.id !== q.id))}><X size={13} /></button>
+                  </div>
+                ))}
+                <button className="text-link quote-clear" type="button" onClick={() => setQuotes([])}>清空引用</button>
+              </div>
+            )}
             <textarea
+              ref={inputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="输入问题，按 Enter 发送"
+              placeholder="输入问题，按 Enter 发送；可直接粘贴图片"
+              onPaste={(e) => {
+                const file = Array.from(e.clipboardData.files).find((item) => item.type.startsWith('image/'))
+                if (file) {
+                  e.preventDefault()
+                  void handleImageFile(file)
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
@@ -933,7 +1378,14 @@ function AdminPrivate() {
     })
   }, [navigate])
   if (!getToken()) return <Navigate to="/login" replace />
-  if (!user) return <p className="muted" style={{ padding: 28 }}>正在进入后台...</p>
+  if (!user) return (
+    <div className="auth-wrap">
+      <div className="panel boot-card">
+        <LoaderCircle size={20} className="spin" />
+        <span>正在进入管理控制台...</span>
+      </div>
+    </div>
+  )
   return <AdminApp user={user} />
 }
 
@@ -943,6 +1395,7 @@ export default function App() {
       <Route path="/login" element={<AuthPage />} />
       <Route path="/home" element={<Private><HomePage /></Private>} />
       <Route path="/chat" element={<Private><ChatPage /></Private>} />
+      <Route path="/vision" element={<Private><VisionPage /></Private>} />
       <Route path="/knowledge" element={<Private><KnowledgePage /></Private>} />
       <Route path="/docs" element={<Private><DocsPage /></Private>} />
       <Route path="/agent" element={<Private><AgentPage /></Private>} />

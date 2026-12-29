@@ -36,6 +36,18 @@ class Settings(BaseSettings):
     rag_min_score: float = 0.18
     agent_max_steps: int = 6
 
+    # 视觉与对象存储：以下仅作为数据库未配置时的初始值，运行时以 SystemSetting 为准
+    vision_engine: str = "auto"
+    vision_model: str = ""
+    baidu_vision_api_key: str = ""
+    baidu_vision_secret_key: str = ""
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
+    oss_bucket: str = ""
+    oss_endpoint: str = "oss-cn-shanghai.aliyuncs.com"
+    oss_prefix: str = "vision"
+    oss_custom_domain: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

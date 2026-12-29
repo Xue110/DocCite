@@ -58,6 +58,11 @@ class ConversationCreate(BaseModel):
     title: str = "新对话"
 
 
+class ConversationBranch(BaseModel):
+    message_id: int | None = None
+    title: str | None = None
+
+
 class ConversationUpdate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
@@ -78,6 +83,7 @@ class MessageOut(BaseModel):
     completion_tokens: int
     cost: float
     created_at: datetime
+    latency_ms: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -89,6 +95,8 @@ class ChatRequest(BaseModel):
     mode: Literal["general", "knowledge"] = "general"
     model: str | None = None
     document_id: int | None = None
+    image_url: str = ""
+    recognition_context: str = ""
 
 
 class ExtractRequest(BaseModel):
@@ -238,6 +246,38 @@ class SettingsUpdate(BaseModel):
     agent_max_steps: int | None = None
     system_prompt: str = ""
     site_name: str = ""
+    vision_engine: str = ""
+    vision_model: str = ""
+    baidu_vision_api_key: str = ""
+    baidu_vision_secret_key: str = ""
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
+    oss_bucket: str = ""
+    oss_endpoint: str = ""
+    oss_prefix: str = ""
+    oss_custom_domain: str = ""
+    clear_vision_keys: bool = False
+    clear_storage_keys: bool = False
+
+
+class VisionConfigUpdate(BaseModel):
+    """视觉识别服务配置：引擎、视觉模型与百度视觉密钥。"""
+    vision_engine: str = ""
+    vision_model: str = ""
+    baidu_vision_api_key: str = ""
+    baidu_vision_secret_key: str = ""
+    clear_vision_keys: bool = False
+
+
+class StorageConfigUpdate(BaseModel):
+    """图片存储配置：OSS 凭证、桶与访问域名。"""
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
+    oss_bucket: str = ""
+    oss_endpoint: str = ""
+    oss_prefix: str = ""
+    oss_custom_domain: str = ""
+    clear_storage_keys: bool = False
 
 
 class AnnouncementIn(BaseModel):
@@ -273,3 +313,15 @@ class FeedbackOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class VisionDetectRequest(BaseModel):
+    image_url: str = Field(min_length=1, max_length=1000)
+    detect_type: str = "ADVANCED_GENERAL"
+
+
+class VisionChatRequest(BaseModel):
+    chat_id: int | None = None
+    question: str = Field(min_length=1, max_length=4000)
+    image_url: str = ""
+    recognition_context: str = ""

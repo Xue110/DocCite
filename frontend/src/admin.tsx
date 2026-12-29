@@ -5,15 +5,19 @@ import { Chart } from './Chart'
 import {
   Activity,
   BookOpen,
+  Camera,
+  HardDrive,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Megaphone,
   MessagesSquare,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Undo2,
   Users,
+  Zap,
 } from 'lucide-react'
 import {
   api,
@@ -32,7 +36,10 @@ import {
   type ModelCatalogItem,
   type PermissionItem,
   type RoleItem,
+  type StorageTestResult,
   type UserInfo,
+  type VisionStats,
+  type VisionTestResult,
 } from './api'
 
 const KIND_LABEL: Record<string, string> = { chat: '对话', rag: '知识问答', extract: '结构化', eval: '评测', agent: 'Agent' }
@@ -40,6 +47,18 @@ const SCOPE_LABEL: Record<string, string> = { shared: '共享', personal: '个�
 const ROLE_LABEL: Record<string, string> = { user: '普通用户', editor: '知识编辑', admin: '管理员' }
 const SOURCE_LABEL: Record<string, string> = { cloud: '云端供应商', local: '本地模型', custom: '自定义' }
 const STATUS_LABEL: Record<string, string> = { active: '正常', disabled: '停用' }
+
+const CHART_COLORS = ['#5b5bd6', '#e94560', '#0e8a73', '#b96a10', '#8b84f2', '#2a62c9']
+const CHART_TOOLTIP = {
+  backgroundColor: '#1a1a2e',
+  borderWidth: 0,
+  padding: [8, 12],
+  textStyle: { color: '#f4f4fa', fontSize: 12 },
+  extraCssText: 'border-radius: 10px; box-shadow: 0 12px 28px -12px rgba(18,19,31,.45);',
+}
+const CHART_AXIS_LABEL = { color: '#747990', fontSize: 11 }
+const CHART_SPLIT_LINE = { lineStyle: { color: '#efeee9' } }
+const CHART_AXIS_LINE = { lineStyle: { color: '#e4e3dc' } }
 
 function formatTime(value?: string) {
   if (!value) return '-'
@@ -61,17 +80,22 @@ function AdminShell({ children, user }: { children: ReactNode; user: UserInfo })
           </div>
         </div>
         <nav className="nav">
+          <div className="nav-label">治理控制台</div>
           {can(user, 'admin.overview') && <NavLink to="/admin" end><LayoutDashboard size={16} />总览</NavLink>}
           {can(user, 'admin.settings') && <NavLink to="/admin/settings"><KeyRound size={16} />模型与密钥</NavLink>}
+          {can(user, 'admin.vision') && <NavLink to="/admin/vision"><Camera size={16} />视觉识别服务</NavLink>}
+          {can(user, 'admin.storage') && <NavLink to="/admin/storage"><HardDrive size={16} />图片存储</NavLink>}
           {can(user, 'admin.knowledge') && <NavLink to="/admin/knowledge"><BookOpen size={16} />知识库管理</NavLink>}
           {can(user, 'admin.users') && <NavLink to="/admin/users"><Users size={16} />用户管理</NavLink>}
           {can(user, 'admin.roles') && <NavLink to="/admin/roles"><ShieldCheck size={16} />角色与权限</NavLink>}
           {can(user, 'admin.audit') && <NavLink to="/admin/audit"><MessagesSquare size={16} />会话与调用</NavLink>}
           {can(user, 'admin.ops') && <NavLink to="/admin/ops"><Activity size={16} />Agent / 坏例 / 反馈</NavLink>}
           {can(user, 'admin.announce') && <NavLink to="/admin/announce"><Megaphone size={16} />公告</NavLink>}
+          <div className="nav-label">快捷入口</div>
           <NavLink to="/home"><Undo2 size={16} />返回前台</NavLink>
         </nav>
         <div className="sidebar-foot">
+          <span className="model-chip admin-chip">管理控制台</span>
           <button className="btn secondary" onClick={() => { clearToken(); navigate('/login') }}><LogOut size={16} />退出</button>
         </div>
       </aside>
@@ -155,34 +179,54 @@ function OverviewPage() {
   useEffect(() => { api.adminOverview().then(setData).catch((err) => setError(err.message)) }, [])
 
   const trendOption = useMemo<EChartsOption>(() => ({
-    color: ['#2563eb', '#0ea5e9'],
-    tooltip: { trigger: 'axis' },
-    legend: { data: ['调用次数', '费用'], top: 0 },
+    color: CHART_COLORS,
+    tooltip: { ...CHART_TOOLTIP, trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: '#cbc7ff', type: 'dashed' } } },
+    legend: { data: ['调用次数', '费用'], top: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: '#5b5f78', fontSize: 12 } },
     grid: { left: 40, right: 48, top: 40, bottom: 28 },
-    xAxis: { type: 'category', data: data?.usage_trend.map((item) => item.date) || [] },
-    yAxis: [{ type: 'value', minInterval: 1 }, { type: 'value' }],
+    xAxis: { type: 'category', data: data?.usage_trend.map((item) => item.date) || [], axisLine: CHART_AXIS_LINE, axisTick: { show: false }, axisLabel: CHART_AXIS_LABEL },
+    yAxis: [
+      { type: 'value', minInterval: 1, splitLine: CHART_SPLIT_LINE, axisLabel: CHART_AXIS_LABEL },
+      { type: 'value', splitLine: { show: false }, axisLabel: CHART_AXIS_LABEL },
+    ],
     series: [
-      { name: '调用次数', type: 'line', smooth: true, areaStyle: { opacity: 0.12 }, data: data?.usage_trend.map((item) => item.count) || [] },
-      { name: '费用', type: 'bar', yAxisIndex: 1, barWidth: 16, data: data?.usage_trend.map((item) => Number(item.cost.toFixed(6))) || [] },
+      {
+        name: '调用次数', type: 'line', smooth: true, symbolSize: 6,
+        lineStyle: { width: 2.5 },
+        areaStyle: { opacity: 0.12 },
+        data: data?.usage_trend.map((item) => item.count) || [],
+      },
+      {
+        name: '费用', type: 'bar', yAxisIndex: 1, barWidth: 14,
+        itemStyle: { borderRadius: [5, 5, 0, 0] },
+        data: data?.usage_trend.map((item) => Number(item.cost.toFixed(6))) || [],
+      },
     ],
   }), [data])
 
   const kindOption = useMemo<EChartsOption>(() => ({
-    color: ['#2563eb', '#0ea5e9', '#38bdf8', '#93c5fd', '#1d4ed8'],
-    tooltip: { trigger: 'item' },
+    color: CHART_COLORS,
+    tooltip: { ...CHART_TOOLTIP, trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#5b5f78', fontSize: 11.5 } },
     series: [{
       type: 'pie',
       radius: ['46%', '70%'],
+      center: ['50%', '45%'],
+      itemStyle: { borderColor: '#ffffff', borderWidth: 2, borderRadius: 6 },
+      label: { show: false },
       data: (data?.usage_by_kind || []).map((item) => ({ name: KIND_LABEL[item.name] || item.name, value: item.value })),
     }],
   }), [data])
 
   const scopeOption = useMemo<EChartsOption>(() => ({
-    color: ['#2563eb', '#94a3b8'],
-    tooltip: { trigger: 'item' },
+    color: ['#5b5bd6', '#d9d8d2'],
+    tooltip: { ...CHART_TOOLTIP, trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#5b5f78', fontSize: 11.5 } },
     series: [{
       type: 'pie',
-      radius: '68%',
+      radius: '66%',
+      center: ['50%', '45%'],
+      itemStyle: { borderColor: '#ffffff', borderWidth: 3 },
+      label: { show: false },
       data: (data?.docs_by_scope || []).map((item) => ({ name: SCOPE_LABEL[item.name] || item.name, value: item.value })),
     }],
   }), [data])
@@ -190,12 +234,12 @@ function OverviewPage() {
   const roleOption = useMemo<EChartsOption>(() => {
     const values = (data?.users_by_role || []).map((item) => item.value)
     return {
-      color: ['#2563eb'],
-      tooltip: { trigger: 'axis' },
+      color: ['#5b5bd6'],
+      tooltip: { ...CHART_TOOLTIP, trigger: 'axis', axisPointer: { type: 'shadow' } },
       grid: { left: 72, right: 16, top: 16, bottom: 24 },
-      xAxis: { type: 'value', min: 0, max: Math.max(1, ...values), minInterval: 1 },
-      yAxis: { type: 'category', data: (data?.users_by_role || []).map((item) => ROLE_LABEL[item.name] || item.name) },
-      series: [{ type: 'bar', barWidth: 16, data: values }],
+      xAxis: { type: 'value', min: 0, max: Math.max(1, ...values), minInterval: 1, splitLine: CHART_SPLIT_LINE, axisLabel: CHART_AXIS_LABEL },
+      yAxis: { type: 'category', data: (data?.users_by_role || []).map((item) => ROLE_LABEL[item.name] || item.name), axisLine: CHART_AXIS_LINE, axisTick: { show: false }, axisLabel: { ...CHART_AXIS_LABEL, fontSize: 12 } },
+      series: [{ type: 'bar', barWidth: 14, itemStyle: { borderRadius: [0, 6, 6, 0] }, data: values }],
     }
   }, [data])
 
@@ -213,21 +257,21 @@ function OverviewPage() {
       </div>
       <div className="chart-grid">
         <div className="panel">
-          <h2>近 7 日调用</h2>
+          <div className="panel-head"><h2>近 7 日调用</h2><span className="muted">调用次数 / 费用</span></div>
           <Chart option={trendOption} height={300} />
         </div>
         <div className="panel">
-          <h2>调用类型</h2>
+          <div className="panel-head"><h2>调用类型</h2><span className="muted">按业务场景</span></div>
           <Chart option={kindOption} height={300} />
         </div>
       </div>
       <div className="chart-grid">
         <div className="panel">
-          <h2>用户角色</h2>
+          <div className="panel-head"><h2>用户角色</h2><span className="muted">角色分布</span></div>
           <Chart option={roleOption} height={240} />
         </div>
         <div className="panel">
-          <h2>文档构成</h2>
+          <div className="panel-head"><h2>文档构成</h2><span className="muted">共享 / 个人</span></div>
           <Chart option={scopeOption} height={240} />
         </div>
       </div>
@@ -519,6 +563,458 @@ function SettingsPage() {
               setCatalog(catalogFromSettings(saved))
               setConfirmClear(false)
               notify('已清空 API Key，当前使用演示模型。')
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '清空失败', 'danger')
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+const VISION_KIND_LABEL: Record<string, string> = {
+  upload: '图片上传',
+  detect: '图像识别',
+  vision_chat: '图文问答',
+  test: '连通性测试',
+}
+const VISION_ENGINE_LABEL: Record<string, string> = {
+  baidu: '百度视觉',
+  llm: '视觉大模型',
+  oss: '对象存储',
+  unconfigured: '未配置',
+  vision: '视觉模型直读',
+  context: '识别上下文',
+  all: '全部',
+}
+
+const EMPTY_VISION_FORM = { vision_engine: 'auto', vision_model: '' }
+const EMPTY_VISION_SECRETS = { baidu_vision_api_key: '', baidu_vision_secret_key: '' }
+const EMPTY_STORAGE_FORM = { oss_bucket: '', oss_endpoint: '', oss_prefix: 'vision', oss_custom_domain: '' }
+const EMPTY_STORAGE_SECRETS = { oss_access_key_id: '', oss_access_key_secret: '' }
+
+function ServiceMonitor({
+  stats,
+  kpis,
+  kpiClass,
+  logTitle,
+  logDesc,
+}: {
+  stats: VisionStats | null
+  kpis: { label: string; value: string | number }[]
+  kpiClass?: string
+  logTitle: string
+  logDesc: string
+}) {
+  const trendOption = useMemo<EChartsOption>(() => ({
+    color: CHART_COLORS,
+    tooltip: { ...CHART_TOOLTIP, trigger: 'axis' },
+    legend: { data: ['调用次数', '平均耗时'], top: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 10, textStyle: { color: '#5b5f78', fontSize: 12 } },
+    grid: { left: 40, right: 48, top: 40, bottom: 28 },
+    xAxis: { type: 'category', data: stats?.trend.map((item) => item.date) || [], axisLine: CHART_AXIS_LINE, axisTick: { show: false }, axisLabel: CHART_AXIS_LABEL },
+    yAxis: [
+      { type: 'value', minInterval: 1, splitLine: CHART_SPLIT_LINE, axisLabel: CHART_AXIS_LABEL },
+      { type: 'value', splitLine: { show: false }, axisLabel: CHART_AXIS_LABEL },
+    ],
+    series: [
+      { name: '调用次数', type: 'line', smooth: true, symbolSize: 6, lineStyle: { width: 2.5 }, areaStyle: { opacity: 0.12 }, data: stats?.trend.map((item) => item.count) || [] },
+      { name: '平均耗时', type: 'bar', yAxisIndex: 1, barWidth: 12, itemStyle: { borderRadius: [5, 5, 0, 0] }, data: stats?.trend.map((item) => item.latency_ms) || [] },
+    ],
+  }), [stats])
+
+  const engineOption = useMemo<EChartsOption>(() => ({
+    color: CHART_COLORS,
+    tooltip: { ...CHART_TOOLTIP, trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { color: '#5b5f78', fontSize: 11.5 } },
+    series: [{
+      type: 'pie', radius: ['46%', '70%'], center: ['50%', '44%'],
+      itemStyle: { borderColor: '#ffffff', borderWidth: 2, borderRadius: 6 }, label: { show: false },
+      data: (stats?.by_engine || []).map((item) => ({ name: VISION_ENGINE_LABEL[item.name] || item.name, value: item.value })),
+    }],
+  }), [stats])
+
+  return (
+    <>
+      <div className={`kpi ${kpiClass || ''}`}>
+        {kpis.map((item) => (
+          <div key={item.label} className="kpi-card"><div className="muted">{item.label}</div><strong>{item.value}</strong></div>
+        ))}
+      </div>
+
+      <div className="chart-grid">
+        <div className="panel">
+          <div className="panel-head"><h2>近 7 日调用</h2><span className="muted">次数 / 平均耗时</span></div>
+          <Chart option={trendOption} height={280} />
+        </div>
+        <div className="panel">
+          <div className="panel-head"><h2>引擎分布</h2><span className="muted">按实际调用引擎</span></div>
+          <Chart option={engineOption} height={280} />
+        </div>
+      </div>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div><h2>{logTitle}</h2><p className="muted">{logDesc}</p></div>
+          <span className="chip">{stats?.errors ?? 0} 次失败</span>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr><th>时间</th><th>用户</th><th>类型</th><th>引擎</th><th>模型</th><th>状态</th><th>耗时</th><th>详情</th></tr>
+            </thead>
+            <tbody>
+              {!stats?.recent.length && <EmptyRow cols={8} text="暂无调用记录" />}
+              {stats?.recent.map((item) => (
+                <tr key={item.id}>
+                  <td>{formatTime(item.created_at)}</td>
+                  <td>{item.email}</td>
+                  <td>{VISION_KIND_LABEL[item.kind] || item.kind}</td>
+                  <td>{VISION_ENGINE_LABEL[item.engine] || item.engine || '-'}</td>
+                  <td className="admin-ellipsis">{item.model || '-'}</td>
+                  <td><span className={`status-pill ${item.status === 'ok' ? 'ok' : 'disabled'}`}>{item.status === 'ok' ? '成功' : '失败'}</span></td>
+                  <td>{item.latency_ms}ms</td>
+                  <td className="admin-ellipsis">{item.detail || '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  )
+}
+
+function VisionAdminPage() {
+  const [stats, setStats] = useState<VisionStats | null>(null)
+  const [form, setForm] = useState(EMPTY_VISION_FORM)
+  const [secrets, setSecrets] = useState(EMPTY_VISION_SECRETS)
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+  const [busy, setBusy] = useState('')
+  const [testResult, setTestResult] = useState<VisionTestResult | null>(null)
+  const [confirmClear, setConfirmClear] = useState(false)
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3600)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  async function load() {
+    const next = await api.adminVisionStats()
+    setStats(next)
+    setForm({
+      vision_engine: String(next.settings.vision_engine || 'auto'),
+      vision_model: String(next.settings.vision_model || ''),
+    })
+  }
+
+  useEffect(() => {
+    load().catch((err) => notify(err instanceof Error ? err.message : '视觉服务状态加载失败', 'danger'))
+  }, [])
+
+  async function saveConfig() {
+    setBusy('save')
+    try {
+      await api.saveVisionConfig({ ...form, ...secrets })
+      setSecrets(EMPTY_VISION_SECRETS)
+      await load()
+      notify('视觉识别服务配置已保存到数据库，立即生效。')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function testServices() {
+    setBusy('test')
+    try {
+      const result = await api.testVisionServices()
+      setTestResult(result)
+      await load()
+      notify(result.ok ? '视觉服务连通性测试通过。' : '视觉服务尚未就绪，请查看下方测试结果。', result.ok ? 'ok' : 'danger')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const capabilities = stats?.capabilities
+  const settings = stats?.settings
+  const masked = (key: string) => String(settings?.[key] ?? '')
+  const engineChips = [
+    { key: 'baidu', label: '百度视觉 API', ok: capabilities?.baidu_ready },
+    { key: 'llm', label: '视觉大模型', ok: capabilities?.llm_ready },
+  ]
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead
+        icon={<Camera size={22} />}
+        title="视觉识别服务"
+        desc="识别引擎、视觉模型与百度视觉密钥保存在数据库；这里只监测图像识别与图文问答调用，图片存储见「图片存储」页。"
+        extra={<button className="btn secondary" type="button" disabled={busy === 'refresh'} onClick={async () => {
+          setBusy('refresh')
+          try { await load(); notify('已刷新运行状态。') } catch (err) { notify(err instanceof Error ? err.message : '刷新失败', 'danger') } finally { setBusy('') }
+        }}><RefreshCw size={15} />刷新</button>}
+      />
+
+      <div className="vision-status-row">
+        {engineChips.map((item) => (
+          <span key={item.key} className={`vision-engine-chip ${item.ok ? item.key : ''}`}>
+            <i className="vision-engine-dot" />{item.label} · {item.ok ? '已就绪' : '未配置'}
+          </span>
+        ))}
+        <span className="vision-engine-chip"><i className="vision-engine-dot" />当前识别引擎：{VISION_ENGINE_LABEL[capabilities?.active_engine || 'unconfigured'] || capabilities?.active_engine}</span>
+      </div>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>识别引擎与密钥</h2>
+            <p className="muted">
+              百度视觉：{settings?.baidu_vision_configured ? `已配置 ${masked('baidu_vision_api_key_masked')}` : '未配置'} ·
+              密钥留空表示不修改
+            </p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>识别引擎
+            <select value={form.vision_engine} onChange={(e) => setForm({ ...form, vision_engine: e.target.value })}>
+              <option value="auto">自动（百度视觉优先）</option>
+              <option value="baidu">百度视觉 API</option>
+              <option value="llm">多模态大模型</option>
+            </select>
+          </label>
+          <label>视觉模型（VLM）
+            <input value={form.vision_model} onChange={(e) => setForm({ ...form, vision_model: e.target.value })} placeholder="如 qwen-vl-max" />
+          </label>
+          <label>百度视觉 API Key（留空不修改）
+            <input type="password" value={secrets.baidu_vision_api_key} onChange={(e) => setSecrets({ ...secrets, baidu_vision_api_key: e.target.value })} placeholder={masked('baidu_vision_api_key_masked') || '尚未配置'} />
+          </label>
+          <label>百度视觉 Secret Key（留空不修改）
+            <input type="password" value={secrets.baidu_vision_secret_key} onChange={(e) => setSecrets({ ...secrets, baidu_vision_secret_key: e.target.value })} placeholder={masked('baidu_vision_secret_key_masked') || '尚未配置'} />
+          </label>
+        </div>
+        <div className="admin-actions-bar">
+          <button className="btn" type="button" disabled={busy === 'save'} onClick={saveConfig}>保存配置</button>
+          <button className="btn secondary" type="button" disabled={busy === 'test'} onClick={testServices}><Zap size={15} />测试连通性</button>
+          <button className="btn danger" type="button" onClick={() => setConfirmClear(true)}>清空视觉密钥</button>
+        </div>
+        {testResult && (
+          <div className="vision-test-grid single">
+            {(['baidu', 'vision_model'] as const).map((key) => {
+              const item = testResult[key]
+              return (
+                <div key={key} className={`vision-test-item ${item.ok ? 'ok' : 'fail'}`}>
+                  <strong>{{ baidu: '百度视觉鉴权', vision_model: '视觉模型' }[key]}</strong>
+                  <span className={`status-pill ${item.ok ? 'ok' : 'disabled'}`}>{item.ok ? '通过' : '未就绪'}</span>
+                  <p className="muted">{item.ok ? `连通正常${'latency_ms' in item && item.latency_ms ? ` · ${item.latency_ms}ms` : ''}` : item.error || '未通过'}</p>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      <ServiceMonitor
+        stats={stats}
+        kpiClass="kpi-5"
+        kpis={[
+          { label: '总调用', value: stats?.total ?? 0 },
+          { label: '成功率', value: stats ? `${stats.success_rate}%` : '-' },
+          { label: '平均耗时', value: stats ? `${stats.avg_latency_ms}ms` : '-' },
+          { label: '图像识别', value: stats?.detect_count ?? 0 },
+          { label: '图文问答', value: stats?.chat_count ?? 0 },
+        ]}
+        logTitle="最近识别调用"
+        logDesc="图像识别、图文问答与视觉服务连通性测试的真实调用记录，最多显示 50 条。"
+      />
+
+      {confirmClear && (
+        <ConfirmDialog
+          title="确认清空视觉密钥"
+          body="将清空百度视觉 API Key 与 Secret Key，清空后真实图像识别会停止，需要重新填写。图片存储的 OSS 配置不受影响。"
+          confirmText="确认清空"
+          onCancel={() => setConfirmClear(false)}
+          onConfirm={async () => {
+            try {
+              await api.saveVisionConfig({ clear_vision_keys: true })
+              setSecrets(EMPTY_VISION_SECRETS)
+              await load()
+              setConfirmClear(false)
+              notify('视觉密钥已清空。')
+            } catch (err) {
+              notify(err instanceof Error ? err.message : '清空失败', 'danger')
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function StorageAdminPage() {
+  const [stats, setStats] = useState<VisionStats | null>(null)
+  const [form, setForm] = useState(EMPTY_STORAGE_FORM)
+  const [secrets, setSecrets] = useState(EMPTY_STORAGE_SECRETS)
+  const [toast, setToast] = useState('')
+  const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+  const [busy, setBusy] = useState('')
+  const [testResult, setTestResult] = useState<StorageTestResult | null>(null)
+  const [confirmClear, setConfirmClear] = useState(false)
+
+  function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
+    setTone(nextTone)
+    setToast(text)
+  }
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), 3600)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  async function load() {
+    const next = await api.adminStorageStats()
+    setStats(next)
+    setForm({
+      oss_bucket: String(next.settings.oss_bucket || ''),
+      oss_endpoint: String(next.settings.oss_endpoint || ''),
+      oss_prefix: String(next.settings.oss_prefix || 'vision'),
+      oss_custom_domain: String(next.settings.oss_custom_domain || ''),
+    })
+  }
+
+  useEffect(() => {
+    load().catch((err) => notify(err instanceof Error ? err.message : '图片存储状态加载失败', 'danger'))
+  }, [])
+
+  async function saveConfig() {
+    setBusy('save')
+    try {
+      await api.saveStorageConfig({ ...form, ...secrets })
+      setSecrets(EMPTY_STORAGE_SECRETS)
+      await load()
+      notify('图片存储配置已保存到数据库，立即生效。')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function testService() {
+    setBusy('test')
+    try {
+      const result = await api.testStorageService()
+      setTestResult(result)
+      await load()
+      notify(result.ok ? '对象存储连通性测试通过。' : '对象存储尚未就绪，请查看下方测试结果。', result.ok ? 'ok' : 'danger')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试失败', 'danger')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const capabilities = stats?.capabilities
+  const settings = stats?.settings
+  const masked = (key: string) => String(settings?.[key] ?? '')
+
+  return (
+    <div className="admin-page">
+      <Toast text={toast} tone={tone} />
+      <PageHead
+        icon={<HardDrive size={22} />}
+        title="图片存储"
+        desc="阿里云 OSS 配置保存在数据库，负责智能问答里的图片上传与访问；这里只监测上传调用，视觉识别配置见「视觉识别服务」页。"
+        extra={<button className="btn secondary" type="button" disabled={busy === 'refresh'} onClick={async () => {
+          setBusy('refresh')
+          try { await load(); notify('已刷新运行状态。') } catch (err) { notify(err instanceof Error ? err.message : '刷新失败', 'danger') } finally { setBusy('') }
+        }}><RefreshCw size={15} />刷新</button>}
+      />
+
+      <div className="vision-status-row">
+        <span className={`vision-engine-chip ${capabilities?.oss_ready ? 'oss' : ''}`}>
+          <i className="vision-engine-dot" />对象存储 OSS · {capabilities?.oss_ready ? '已就绪' : '未配置'}
+        </span>
+        <span className="vision-engine-chip"><i className="vision-engine-dot" />存储桶：{String(settings?.oss_bucket || '') || '未设置'}</span>
+        <span className="vision-engine-chip"><i className="vision-engine-dot" />目录前缀：{String(settings?.oss_prefix || '') || 'vision'}</span>
+      </div>
+
+      <section className="panel admin-card stack">
+        <div className="admin-card-head">
+          <div>
+            <h2>阿里云 OSS 配置</h2>
+            <p className="muted">
+              OSS：{settings?.oss_configured ? `已配置 ${masked('oss_access_key_id_masked')}` : '未配置'} ·
+              密钥留空表示不修改
+            </p>
+          </div>
+        </div>
+        <div className="admin-form-grid">
+          <label>OSS AccessKey ID（留空不修改）
+            <input type="password" value={secrets.oss_access_key_id} onChange={(e) => setSecrets({ ...secrets, oss_access_key_id: e.target.value })} placeholder={masked('oss_access_key_id_masked') || '尚未配置'} />
+          </label>
+          <label>OSS AccessKey Secret（留空不修改）
+            <input type="password" value={secrets.oss_access_key_secret} onChange={(e) => setSecrets({ ...secrets, oss_access_key_secret: e.target.value })} placeholder={masked('oss_access_key_secret_masked') || '尚未配置'} />
+          </label>
+          <label>Bucket 名称<input value={form.oss_bucket} onChange={(e) => setForm({ ...form, oss_bucket: e.target.value })} placeholder="如 doccite-vision" /></label>
+          <label>Endpoint<input value={form.oss_endpoint} onChange={(e) => setForm({ ...form, oss_endpoint: e.target.value })} placeholder="oss-cn-shanghai.aliyuncs.com" /></label>
+          <label>存储目录前缀<input value={form.oss_prefix} onChange={(e) => setForm({ ...form, oss_prefix: e.target.value })} placeholder="vision" /></label>
+          <label>自定义域名（可选）<input value={form.oss_custom_domain} onChange={(e) => setForm({ ...form, oss_custom_domain: e.target.value })} placeholder="https://cdn.example.com" /></label>
+        </div>
+        <div className="admin-actions-bar">
+          <button className="btn" type="button" disabled={busy === 'save'} onClick={saveConfig}>保存配置</button>
+          <button className="btn secondary" type="button" disabled={busy === 'test'} onClick={testService}><Zap size={15} />测试连通性</button>
+          <button className="btn danger" type="button" onClick={() => setConfirmClear(true)}>清空存储密钥</button>
+        </div>
+        {testResult && (
+          <div className="vision-test-grid single">
+            <div className={`vision-test-item ${testResult.oss.ok ? 'ok' : 'fail'}`}>
+              <strong>对象存储 OSS</strong>
+              <span className={`status-pill ${testResult.oss.ok ? 'ok' : 'disabled'}`}>{testResult.oss.ok ? '通过' : '未就绪'}</span>
+              <p className="muted">{testResult.oss.ok ? `写入正常${testResult.oss.latency_ms ? ` · ${testResult.oss.latency_ms}ms` : ''}` : testResult.oss.error || '未通过'}</p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <ServiceMonitor
+        stats={stats}
+        kpis={[
+          { label: '上传次数', value: stats?.total ?? 0 },
+          { label: '成功率', value: stats ? `${stats.success_rate}%` : '-' },
+          { label: '平均耗时', value: stats ? `${stats.avg_latency_ms}ms` : '-' },
+          { label: '失败次数', value: stats?.errors ?? 0 },
+        ]}
+        logTitle="最近上传记录"
+        logDesc="图片上传与对象存储连通性测试的真实调用记录，最多显示 50 条。"
+      />
+
+      {confirmClear && (
+        <ConfirmDialog
+          title="确认清空存储密钥"
+          body="将清空阿里云 OSS 的 AccessKey ID 与 AccessKey Secret，清空后图片上传与识别读图都会停止，需要重新填写。视觉识别配置不受影响。"
+          confirmText="确认清空"
+          onCancel={() => setConfirmClear(false)}
+          onConfirm={async () => {
+            try {
+              await api.saveStorageConfig({ clear_storage_keys: true })
+              setSecrets(EMPTY_STORAGE_SECRETS)
+              await load()
+              setConfirmClear(false)
+              notify('存储密钥已清空。')
             } catch (err) {
               notify(err instanceof Error ? err.message : '清空失败', 'danger')
             }
@@ -1222,6 +1718,8 @@ export function AdminApp({ user }: { user: UserInfo }) {
   const path = useLocation().pathname
   let page: ReactNode = <Denied code="admin.overview" />
   if (path.startsWith('/admin/settings')) page = can(user, 'admin.settings') ? <SettingsPage /> : <Denied code="admin.settings" />
+  else if (path.startsWith('/admin/vision')) page = can(user, 'admin.vision') ? <VisionAdminPage /> : <Denied code="admin.vision" />
+  else if (path.startsWith('/admin/storage')) page = can(user, 'admin.storage') ? <StorageAdminPage /> : <Denied code="admin.storage" />
   else if (path.startsWith('/admin/knowledge')) page = can(user, 'admin.knowledge') ? <KnowledgeAdminPage /> : <Denied code="admin.knowledge" />
   else if (path.startsWith('/admin/users')) page = can(user, 'admin.users') ? <UsersPage /> : <Denied code="admin.users" />
   else if (path.startsWith('/admin/roles')) page = can(user, 'admin.roles') ? <RolesPage /> : <Denied code="admin.roles" />
@@ -1231,5 +1729,7 @@ export function AdminApp({ user }: { user: UserInfo }) {
   else if (can(user, 'admin.overview')) page = <OverviewPage />
   else if (can(user, 'admin.knowledge')) page = <KnowledgeAdminPage />
   else if (can(user, 'admin.ops')) page = <OpsPage />
+  else if (can(user, 'admin.vision')) page = <VisionAdminPage />
+  else if (can(user, 'admin.storage')) page = <StorageAdminPage />
   return <AdminShell user={user}>{page}</AdminShell>
 }

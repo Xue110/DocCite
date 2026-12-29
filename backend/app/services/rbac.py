@@ -6,12 +6,15 @@ from app.models import Permission, Role, RolePermission, User
 PERMISSIONS = [
     ("portal.home", "首页", "前台"),
     ("chat.use", "流式对话", "前台"),
+    ("vision.use", "视觉助手", "前台"),
     ("knowledge.ask", "知识问答", "前台"),
     ("docs.manage", "个人文档", "前台"),
     ("agent.use", "受控 Agent", "前台"),
     ("evals.view", "评测与费用", "前台"),
     ("admin.overview", "后台总览", "后台"),
     ("admin.settings", "模型与密钥", "后台"),
+    ("admin.vision", "视觉识别服务", "后台"),
+    ("admin.storage", "图片存储", "后台"),
     ("admin.knowledge", "知识库管理", "后台"),
     ("admin.users", "用户管理", "后台"),
     ("admin.roles", "角色与权限", "后台"),
@@ -30,7 +33,7 @@ ROLE_PRESETS = {
         "name": "知识编辑",
         "description": "前台能力 + 共享知识库和运营记录",
         "permissions": [item[0] for item in PERMISSIONS if item[2] == "前台"]
-        + ["admin.overview", "admin.knowledge", "admin.ops"],
+        + ["admin.overview", "admin.knowledge", "admin.ops", "admin.vision", "admin.storage"],
     },
     "admin": {
         "name": "管理员",
@@ -66,6 +69,10 @@ async def seed_rbac(db: AsyncSession) -> None:
         wanted = {existing_perms[item].id for item in preset["permissions"]}
         if not current:
             for permission_id in wanted:
+                db.add(RolePermission(role_id=role.id, permission_id=permission_id))
+        else:
+            # 新增内置权限时，幂等补齐已存在的内置角色
+            for permission_id in sorted(wanted - current):
                 db.add(RolePermission(role_id=role.id, permission_id=permission_id))
     await db.commit()
 

@@ -60,6 +60,11 @@ export const api = {
     request<Conversation>(`/api/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   deleteConversation: (id: number) =>
     request<{ ok: boolean }>(`/api/conversations/${id}`, { method: 'DELETE' }),
+  branchConversation: (id: number, message_id?: number) =>
+    request<Conversation>(`/api/conversations/${id}/branch`, {
+      method: 'POST',
+      body: JSON.stringify({ message_id }),
+    }),
   messages: (id: number) => request<Message[]>(`/api/conversations/${id}/messages`),
   extract: (text: string) =>
     request<ExtractResult>('/api/chat/extract', { method: 'POST', body: JSON.stringify({ text }) }),
@@ -95,6 +100,14 @@ export const api = {
   saveSettings: (payload: Record<string, string | number | boolean | string[] | ModelCatalogItem[]>) =>
     request<AdminSettings>('/api/admin/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   testSettings: () => request<{ ok: boolean; mock_llm: boolean; model: string; preview: string; latency_ms: number }>('/api/admin/settings/test', { method: 'POST' }),
+  adminVisionStats: () => request<VisionStats>('/api/admin/vision/stats'),
+  testVisionServices: () => request<VisionTestResult>('/api/admin/vision/test', { method: 'POST' }),
+  saveVisionConfig: (payload: Record<string, string | boolean>) =>
+    request<Record<string, string | boolean>>('/api/admin/vision/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  adminStorageStats: () => request<VisionStats>('/api/admin/storage/stats'),
+  testStorageService: () => request<StorageTestResult>('/api/admin/storage/test', { method: 'POST' }),
+  saveStorageConfig: (payload: Record<string, string | boolean>) =>
+    request<Record<string, string | boolean>>('/api/admin/storage/config', { method: 'PUT', body: JSON.stringify(payload) }),
   adminUsers: () => request<UserInfo[]>('/api/admin/users'),
   updateUser: (id: number, payload: { role?: string; status?: string }) =>
     request<UserInfo>(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
@@ -119,6 +132,17 @@ export const api = {
   updateRole: (id: number, payload: { code: string; name: string; description: string; permissions: string[] }) =>
     request<RoleItem>(`/api/admin/roles/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteRole: (id: number) => request<{ ok: boolean }>(`/api/admin/roles/${id}`, { method: 'DELETE' }),
+  visionConfig: () => request<VisionConfig>('/api/vision/config'),
+  uploadVisionImage: (file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return request<VisionUpload>('/api/vision/upload', { method: 'POST', body })
+  },
+  detectVision: (payload: { image_url: string; detect_type: string }) =>
+    request<VisionResult>('/api/vision/detect', { method: 'POST', body: JSON.stringify(payload) }),
+  visionHistory: () => request<VisionRecordItem[]>('/api/vision/history'),
+  deleteVisionRecord: (id: number) =>
+    request<{ ok: boolean }>(`/api/vision/history/${id}`, { method: 'DELETE' }),
 }
 
 export function can(user: UserInfo | null | undefined, code: string) {
@@ -134,7 +158,16 @@ export function canAdmin(user: UserInfo | null | undefined) {
 }
 
 export async function streamChat(
-  payload: { conversation_id?: number; content: string; retry?: boolean; mode?: 'general' | 'knowledge'; model?: string; document_id?: number },
+  payload: {
+    conversation_id?: number
+    content: string
+    retry?: boolean
+    mode?: 'general' | 'knowledge'
+    model?: string
+    document_id?: number
+    image_url?: string
+    recognition_context?: string
+  },
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
 ) {
@@ -167,6 +200,86 @@ export async function streamChat(
   }
 }
 
+export type VisionDetectType = { id: string; code: string; name: string; desc: string }
+export type VisionConfig = {
+  types: VisionDetectType[]
+  engine: string
+  baidu_ready: boolean
+  llm_ready: boolean
+  chat_vision_ready: boolean
+  vision_model: string
+  active_engine: 'baidu' | 'llm' | 'unconfigured'
+  oss_ready: boolean
+  llm_configured: boolean
+}
+export type VisionUpload = { id: string; filename: string; url: string; key?: string; size: number }
+export type VisionLocation = { left: number; top: number; width: number; height: number }
+export type VisionItem = {
+  name: string
+  score: number
+  root: string
+  description: string
+  baike_url: string
+  baike_image: string
+  location?: VisionLocation | null
+  extra?: Record<string, string | number>
+}
+export type VisionResult = {
+  id: number
+  image_url: string
+  detect_type: string
+  engine: string
+  items: VisionItem[]
+  log_id: string
+  latency_ms: number
+  note?: string
+  created_at: string
+}
+export type VisionRecordItem = {
+  id: number
+  image_url: string
+  detect_type: string
+  engine: string
+  items: VisionItem[]
+  created_at: string
+}
+export type VisionEventItem = {
+  id: number
+  email: string
+  kind: string
+  engine: string
+  model: string
+  status: string
+  latency_ms: number
+  detail: string
+  created_at: string
+}
+export type VisionStats = {
+  scope: string
+  total: number
+  errors: number
+  success_rate: number
+  avg_latency_ms: number
+  detect_count: number
+  upload_count: number
+  chat_count: number
+  by_kind: ChartPoint[]
+  by_engine: ChartPoint[]
+  trend: { date: string; count: number; latency_ms: number }[]
+  recent: VisionEventItem[]
+  capabilities: VisionConfig
+  settings: Record<string, string | boolean>
+}
+export type VisionTestResult = {
+  ok: boolean
+  baidu: { ok: boolean; error?: string; latency_ms?: number }
+  vision_model: { ok: boolean; error?: string; model?: string }
+}
+export type StorageTestResult = {
+  ok: boolean
+  oss: { ok: boolean; error?: string; bucket?: string; endpoint?: string; latency_ms?: number }
+}
+
 export type UserInfo = { id: number; email: string; role: string; status: string; permissions?: string[] }
 export type RoleItem = { id: number; code: string; name: string; description: string; builtin: boolean; permissions: string[] }
 export type PermissionItem = { id: number; code: string; name: string; group_name: string }
@@ -178,6 +291,7 @@ export type Message = {
   prompt_tokens: number
   completion_tokens: number
   cost: number
+  latency_ms?: number
 }
 export type ExtractResult = { title: string; summary: string; tags: string[]; action_items: string[] }
 export type DocumentItem = {
@@ -265,6 +379,18 @@ export type AdminSettings = {
   system_prompt: string
   site_name: string
   mock_llm: boolean
+  vision_engine: string
+  vision_model: string
+  baidu_vision_api_key_masked: string
+  baidu_vision_secret_key_masked: string
+  baidu_vision_configured: boolean
+  oss_access_key_id_masked: string
+  oss_access_key_secret_masked: string
+  oss_bucket: string
+  oss_endpoint: string
+  oss_prefix: string
+  oss_custom_domain: string
+  oss_configured: boolean
 }
 export type AdminConversation = { id: number; title: string; email: string; created_at: string }
 export type AdminUsage = {

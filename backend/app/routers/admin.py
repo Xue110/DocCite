@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -19,6 +19,7 @@ from app.models import (
     RolePermission,
     UsageLog,
     User,
+    VisionEvent,
 )
 from app.schemas import (
     AgentRunOut,
@@ -32,13 +33,16 @@ from app.schemas import (
     RoleIn,
     RoleOut,
     SettingsUpdate,
+    StorageConfigUpdate,
     UserAdminUpdate,
     UserOut,
+    VisionConfigUpdate,
 )
 from app.security import require_any_permission, require_permission
 from app.services.ingest import ingest_document, reindex_document
 from app.services.llm import LLMError, complete, list_models, using_mock
 from app.services.runtime import public_settings, save_settings
+from app.services.vision import test_capabilities, vision_capabilities
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -115,8 +119,12 @@ async def update_settings(
     data = payload.model_dump(exclude_unset=True)
     if data.get("clear_api_key"):
         values["clear_api_key"] = "true"
+    if data.get("clear_vision_keys"):
+        values["clear_vision_keys"] = "true"
+    if data.get("clear_storage_keys"):
+        values["clear_storage_keys"] = "true"
     for key, value in data.items():
-        if key == "clear_api_key" or value is None or value == "":
+        if key in {"clear_api_key", "clear_vision_keys", "clear_storage_keys"} or value is None or value == "" or value is False:
             continue
         if key in {"llm_models", "llm_model_catalog"}:
             import json
@@ -151,6 +159,212 @@ async def test_settings(admin: User = Depends(require_permission("admin.settings
         "preview": (result["content"] or "")[:120],
         "latency_ms": result["latency_ms"],
     }
+
+
+VISION_SCOPE_KINDS = ("detect", "vision_chat")
+VISION_SETTING_KEYS = (
+    "vision_engine", "vision_model", "baidu_vision_api_key_masked",
+    "baidu_vision_secret_key_masked", "baidu_vision_configured",
+)
+STORAGE_SETTING_KEYS = (
+    "oss_access_key_id_masked", "oss_access_key_secret_masked", "oss_bucket",
+    "oss_endpoint", "oss_prefix", "oss_custom_domain", "oss_configured",
+)
+
+
+def _scope_condition(scope: str):
+    """把调用日志按服务域切开：识别/图文问答归视觉服务，上传归图片存储。"""
+    if scope == "storage":
+        return or_(
+            VisionEvent.kind == "upload",
+            and_(VisionEvent.kind == "test", VisionEvent.engine == "storage"),
+        )
+    return or_(
+        VisionEvent.kind.in_(VISION_SCOPE_KINDS),
+        and_(VisionEvent.kind == "test", VisionEvent.engine == "vision"),
+    )
+
+
+async def _service_stats(db: AsyncSession, scope: str) -> dict:
+    cond = _scope_condition(scope)
+    total = int(await db.scalar(select(func.count(VisionEvent.id)).where(cond)) or 0)
+    errors = int(await db.scalar(select(func.count(VisionEvent.id)).where(cond, VisionEvent.status == "error")) or 0)
+    avg_latency = float(await db.scalar(select(func.coalesce(func.avg(VisionEvent.latency_ms), 0)).where(cond)) or 0)
+    detect_count = int(await db.scalar(select(func.count(VisionEvent.id)).where(cond, VisionEvent.kind == "detect")) or 0)
+    upload_count = int(await db.scalar(select(func.count(VisionEvent.id)).where(cond, VisionEvent.kind == "upload")) or 0)
+    chat_count = int(await db.scalar(select(func.count(VisionEvent.id)).where(cond, VisionEvent.kind == "vision_chat")) or 0)
+
+    kind_rows = (await db.execute(
+        select(VisionEvent.kind, func.count(VisionEvent.id)).where(cond).group_by(VisionEvent.kind)
+    )).all()
+    engine_rows = (await db.execute(
+        select(VisionEvent.engine, func.count(VisionEvent.id)).where(cond).group_by(VisionEvent.engine)
+    )).all()
+    day_col = func.date(VisionEvent.created_at)
+    day_rows = (
+        await db.execute(
+            select(day_col, func.count(VisionEvent.id), func.coalesce(func.avg(VisionEvent.latency_ms), 0))
+            .where(cond)
+            .group_by(day_col)
+            .order_by(day_col)
+        )
+    ).all()
+    day_map = {
+        str(day): {"count": int(count or 0), "latency": int(latency or 0)}
+        for day, count, latency in day_rows
+    }
+    today = datetime.now(timezone.utc).date()
+    trend = []
+    for offset in range(6, -1, -1):
+        key = (today - timedelta(days=offset)).isoformat()
+        item = day_map.get(key, {"count": 0, "latency": 0})
+        trend.append({"date": key[5:], "count": item["count"], "latency_ms": item["latency"]})
+
+    recent_rows = (
+        await db.execute(
+            select(VisionEvent, User.email)
+            .join(User, User.id == VisionEvent.user_id)
+            .where(cond)
+            .order_by(VisionEvent.id.desc())
+            .limit(50)
+        )
+    ).all()
+    recent = [
+        {
+            "id": row.id,
+            "email": email,
+            "kind": row.kind,
+            "engine": row.engine,
+            "model": row.model,
+            "status": row.status,
+            "latency_ms": row.latency_ms,
+            "detail": row.detail,
+            "created_at": row.created_at.isoformat() if row.created_at else "",
+        }
+        for row, email in recent_rows
+    ]
+    all_settings = public_settings()
+    keys = STORAGE_SETTING_KEYS if scope == "storage" else VISION_SETTING_KEYS
+    return {
+        "scope": scope,
+        "total": total,
+        "errors": errors,
+        "success_rate": round((total - errors) / total * 100, 1) if total else 0.0,
+        "avg_latency_ms": int(avg_latency),
+        "detect_count": detect_count,
+        "upload_count": upload_count,
+        "chat_count": chat_count,
+        "by_kind": [{"name": kind, "value": int(count)} for kind, count in kind_rows],
+        "by_engine": [{"name": engine or "未指定", "value": int(count)} for engine, count in engine_rows],
+        "trend": trend,
+        "recent": recent,
+        "capabilities": await vision_capabilities(),
+        "settings": {key: all_settings[key] for key in keys},
+    }
+
+
+@router.get("/vision/stats")
+async def vision_stats(
+    admin: User = Depends(require_permission("admin.vision")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """视觉识别服务运行监测：识别与图文问答的调用记录。"""
+    _ = admin
+    return await _service_stats(db, "vision")
+
+
+@router.get("/storage/stats")
+async def storage_stats(
+    admin: User = Depends(require_permission("admin.storage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """图片存储运行监测：上传与 OSS 连通性测试的调用记录。"""
+    _ = admin
+    return await _service_stats(db, "storage")
+
+
+SERVICE_SECRET_KEYS = {
+    "baidu_vision_api_key",
+    "baidu_vision_secret_key",
+    "oss_access_key_id",
+    "oss_access_key_secret",
+}
+
+
+async def _save_service_config(db: AsyncSession, payload, scope: str) -> dict:
+    values: dict[str, str] = {}
+    data = payload.model_dump(exclude_unset=True)
+    clear_key = "clear_storage_keys" if scope == "storage" else "clear_vision_keys"
+    if data.get(clear_key):
+        values[clear_key] = "true"
+    for key, value in data.items():
+        if key == clear_key or value is None or value is False:
+            continue
+        # 密钥留空表示不修改；非密钥字段允许清空（传空字符串即清除）
+        if key in SERVICE_SECRET_KEYS and str(value).strip() == "":
+            continue
+        values[key] = str(value)
+    await save_settings(db, values)
+    return {key: public_settings()[key] for key in (STORAGE_SETTING_KEYS if scope == "storage" else VISION_SETTING_KEYS)}
+
+
+@router.put("/vision/config")
+async def update_vision_config(
+    payload: VisionConfigUpdate,
+    admin: User = Depends(require_permission("admin.vision")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """只保存视觉识别服务配置，与图片存储配置互不影响。"""
+    _ = admin
+    return await _save_service_config(db, payload, "vision")
+
+
+@router.put("/storage/config")
+async def update_storage_config(
+    payload: StorageConfigUpdate,
+    admin: User = Depends(require_permission("admin.storage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """只保存图片存储配置，与视觉识别服务配置互不影响。"""
+    _ = admin
+    return await _save_service_config(db, payload, "storage")
+
+
+async def _run_service_test(db: AsyncSession, admin: User, scope: str) -> dict:
+    result = await test_capabilities(scope)
+    ok = all(bool(item.get("ok")) for item in result.values() if isinstance(item, dict))
+    engine = "storage" if scope == "storage" else "vision"
+    db.add(
+        VisionEvent(
+            user_id=admin.id,
+            kind="test",
+            engine=engine,
+            status="ok" if ok else "error",
+            detail="; ".join(
+                f"{key}:{'ok' if value.get('ok') else value.get('error', '')}" for key, value in result.items()
+            )[:1000],
+        )
+    )
+    await db.commit()
+    return {"ok": ok, **result}
+
+
+@router.post("/vision/test")
+async def test_vision_services(
+    admin: User = Depends(require_permission("admin.vision")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """视觉服务连通性测试：百度视觉鉴权、视觉模型可用性。"""
+    return await _run_service_test(db, admin, "vision")
+
+
+@router.post("/storage/test")
+async def test_storage_service(
+    admin: User = Depends(require_permission("admin.storage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """图片存储连通性测试：OSS 写入。"""
+    return await _run_service_test(db, admin, "storage")
 
 
 @router.get("/users", response_model=list[UserOut])
