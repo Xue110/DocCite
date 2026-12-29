@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { AdminApp } from './admin'
 import { Markdown } from './Markdown'
+import { References } from './References'
 import {
   api,
   can,
@@ -47,6 +48,12 @@ import {
   type UsageSummary,
   type UserInfo,
 } from './api'
+
+function formatAnswerTime(latencyMs: number) {
+  const seconds = Math.max(0, latencyMs) / 1000
+  if (seconds < 60) return `回答用时 ${seconds.toFixed(1)}s`
+  return `回答用时 ${(seconds / 60).toFixed(1)}m`
+}
 
 function AuthPage() {
   const navigate = useNavigate()
@@ -278,7 +285,7 @@ function ChatPage() {
         if (event.type === 'done') {
           setActiveId(event.conversation_id)
           setCitations(event.citations || [])
-          setUsage(`${event.model} · ${event.prompt_tokens}+${event.completion_tokens} tokens · ${event.latency_ms}ms`)
+          setUsage(formatAnswerTime(event.latency_ms))
         }
       }, controller.signal)
       const list = await api.conversations()
@@ -385,27 +392,20 @@ function ChatPage() {
                 </div>
               </div>
             )}
-            {messages.map((item) => (
-              <div key={item.id} className={`bubble ${item.role}`}>
-                <span className="bubble-role">{item.role === 'user' ? '我' : '助手'}</span>
-                {item.role === 'assistant' ? <Markdown content={item.content} /> : item.content}
-              </div>
-            ))}
+            {messages.map((item, index) => {
+              const showReferences = item.role === 'assistant' && index === messages.length - 1 && citations.length > 0
+              return (
+                <div key={item.id} className={`bubble ${item.role}`}>
+                  <span className="bubble-role">{item.role === 'user' ? '我' : '助手'}</span>
+                  {item.role === 'assistant' ? <Markdown content={item.content} /> : item.content}
+                  {showReferences && <References items={citations} />}
+                </div>
+              )
+            })}
             {draft && (
               <div className="bubble assistant streaming">
                 <span className="bubble-role">助手</span>
                 <Markdown content={draft} />
-              </div>
-            )}
-            {citations.length > 0 && (
-              <div className="cite-list">
-                {citations.map((item) => (
-                  <div key={item.chunk_id} className="citation">
-                    <span>{item.filename} · 段落 {item.chunk_index + 1}</span>
-                    <span className="muted">{item.score}</span>
-                    <div className="muted">{item.quote}</div>
-                  </div>
-                ))}
               </div>
             )}
             {status === 'loading' && <p className="muted typing"><LoaderCircle size={14} className="spin" /> {mode === 'knowledge' ? '正在检索知识库...' : '正在连接模型...'}</p>}
@@ -579,16 +579,12 @@ function KnowledgePage() {
           )}
           {answer && !asking && (
             <div className="answer-block">
-              <div className="answer-text"><Markdown content={answer.answer} /></div>
-              {answer.refused && <p className="muted">已拒答</p>}
-              <div className="row">
-                <button className="btn secondary" onClick={() => api.feedback({ question, answer: answer.answer, rating: 'up' })}>有帮助</button>
-                <button className="btn secondary" onClick={() => api.feedback({ question, answer: answer.answer, rating: 'down', note: '回答不够准确' })}>没帮助</button>
-              </div>
-              {answer.citations.length > 0 && (
-                <div className="cite-list">
-                  {answer.citations.map((item) => (
-                    <button key={item.chunk_id} className="citation" onClick={async () => {
+              <div className="answer-text">
+                <Markdown content={answer.answer} />
+                {answer.citations.length > 0 && (
+                  <References
+                    items={answer.citations}
+                    onOpen={async (item) => {
                       setSelectedDoc(item.document_id)
                       setExpanded((prev) => ({ ...prev, [item.document_id]: true }))
                       if (!chunksByDoc[item.document_id]) {
@@ -596,24 +592,15 @@ function KnowledgePage() {
                         setChunksByDoc((prev) => ({ ...prev, [item.document_id]: rows }))
                       }
                       setActiveChunk(item.chunk_id)
-                    }}>
-                      <span>{item.filename} · 段落 {item.chunk_index + 1}</span>
-                      <span className="muted">{item.score}</span>
-                      <div className="muted">{item.quote}</div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-          {selectedDoc && expanded[selectedDoc] && (chunksByDoc[selectedDoc] || []).length > 0 && (
-            <div className="chunk-list">
-              {(chunksByDoc[selectedDoc] || []).map((chunk) => (
-                <article key={chunk.id} className={`chunk-card ${activeChunk === chunk.id ? 'active' : ''}`}>
-                  <header>段落 {chunk.chunk_index + 1}</header>
-                  <Markdown content={chunk.content} />
-                </article>
-              ))}
+                    }}
+                  />
+                )}
+              </div>
+              {answer.refused && <p className="muted">已拒答</p>}
+              <div className="row">
+                <button className="btn secondary" onClick={() => api.feedback({ question, answer: answer.answer, rating: 'up' })}>有帮助</button>
+                <button className="btn secondary" onClick={() => api.feedback({ question, answer: answer.answer, rating: 'down', note: '回答不够准确' })}>没帮助</button>
+              </div>
             </div>
           )}
         </section>

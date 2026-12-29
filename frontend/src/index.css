@@ -565,7 +565,7 @@ textarea { min-height: 96px; resize: vertical; }
 }
 
 .bubble.user { background: var(--accent-soft); align-self: flex-end; max-width: 80%; }
-.bubble.assistant { align-self: flex-start; max-width: 86%; }
+.bubble.assistant { align-self: flex-start; max-width: 86%; white-space: normal; }
 
 .auth-wrap {
   min-height: 100vh;
@@ -767,11 +767,15 @@ label:not(.dropzone):not(.search-box):not(.file-pick):not(.admin-check):not(.adm
 .modal { width: min(720px, 100%); max-height: min(80vh, 720px); overflow: hidden; }
 .modal-list { overflow: auto; max-height: 46vh; }
 
-.markdown { line-height: 1.7; }
+.markdown { line-height: 1.6; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
-.markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown blockquote { margin: 0 0 10px; }
+.markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown blockquote { margin: 0 0 6px; }
 .markdown ul, .markdown ol { padding-left: 1.2em; }
+.markdown li { margin: 0; }
+.markdown li + li { margin-top: 2px; }
+.markdown li > p { margin: 0; }
+.markdown li > p + p { margin-top: 4px; }
 .markdown h1, .markdown h2, .markdown h3 { margin: 12px 0 8px; font-size: 1.05em; }
 .markdown code {
   font-family: Consolas, "Courier New", monospace;
@@ -834,7 +838,65 @@ label:not(.dropzone):not(.search-box):not(.file-pick):not(.admin-check):not(.adm
   border-radius: 14px;
   padding: 14px 16px;
   line-height: 1.7;
-  white-space: pre-wrap;
+}
+
+.references {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #dbe7f8;
+}
+
+.bubble .references { border-top-color: var(--line); }
+
+.references-title {
+  margin-bottom: 8px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.references ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.references li + li { margin-top: 6px; }
+
+.reference-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.reference-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #1d4ed8;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.reference-link:hover { color: #1e40af; }
+
+.reference-score {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.reference-quote {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: white;
+  border: 1px solid var(--line);
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .cite-list, .chunk-list { display: flex; flex-direction: column; gap: 8px; }
