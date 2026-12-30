@@ -2,11 +2,28 @@ export const KIND_LABEL: Record<string, string> = { chat: '对话', rag: '知识
 
 export const SCOPE_LABEL: Record<string, string> = { shared: '共享', personal: '个人' }
 
-export const ROLE_LABEL: Record<string, string> = { user: '普通用户', editor: '知识编辑', admin: '管理员' }
+export { ROLE_LABEL } from '@shared/roles'
 
 export const SOURCE_LABEL: Record<string, string> = { cloud: '云端供应商', local: '本地模型', custom: '自定义' }
 
 export const STATUS_LABEL: Record<string, string> = { active: '正常', disabled: '停用' }
+
+export const AGENT_RUN_STATUS_LABEL: Record<string, string> = {
+  running: '执行中',
+  completed: '已完成',
+  failed: '失败',
+  awaiting_approval: '等待确认',
+  rejected: '已拒绝',
+  stopped: '已停止',
+}
+
+export const BAD_CASE_KIND_LABEL: Record<string, string> = {
+  chunk: '切分问题',
+  retrieve: '召回问题',
+  generate: '生成问题',
+}
+
+export const FEEDBACK_RATING_LABEL: Record<string, string> = { up: '有帮助', down: '没帮助' }
 
 export const ACTION_STATUS_LABEL: Record<string, string> = {
   requested: '已发起', executed: '执行成功', error: '执行失败', pending: '等待确认',

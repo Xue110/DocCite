@@ -106,10 +106,21 @@ async def migrate_schema() -> None:
         "CREATE TABLE IF NOT EXISTS sms_codes (id SERIAL PRIMARY KEY, phone VARCHAR(20) NOT NULL, scene VARCHAR(24) NOT NULL DEFAULT 'login', code_hash VARCHAR(128) NOT NULL DEFAULT '', used BOOLEAN NOT NULL DEFAULT FALSE, attempts INTEGER NOT NULL DEFAULT 0, client_ip VARCHAR(64) NOT NULL DEFAULT '', expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())",
         "CREATE INDEX IF NOT EXISTS ix_sms_codes_phone ON sms_codes (phone)",
         "CREATE INDEX IF NOT EXISTS ix_sms_codes_scene ON sms_codes (scene)",
+        "CREATE TABLE IF NOT EXISTS auth_tickets (id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, ticket_hash VARCHAR(64) NOT NULL UNIQUE, used BOOLEAN NOT NULL DEFAULT FALSE, client_ip VARCHAR(64) NOT NULL DEFAULT '', expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())",
+        "CREATE INDEX IF NOT EXISTS ix_auth_tickets_user_id ON auth_tickets (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_auth_tickets_ticket_hash ON auth_tickets (ticket_hash)",
     ]
     async with db.engine.begin() as conn:
         for statement in statements:
             await conn.execute(text(statement))
+        # 多角色关联：存量用户按原 role 回填一条 user_roles（没有关联记录时才补）
+        await conn.execute(
+            text(
+                "INSERT INTO user_roles (user_id, role_id) "
+                "SELECT u.id, r.id FROM users u JOIN roles r ON r.code = u.role "
+                "WHERE NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)"
+            )
+        )
 
 
 MYSQL_COLUMNS = [
@@ -167,6 +178,14 @@ async def migrate_schema_mysql() -> None:
         for index_name, column in (("ix_users_phone", "phone"), ("ix_users_username", "username")):
             if index_name not in existing_indexes:
                 await conn.execute(text(f"CREATE UNIQUE INDEX {index_name} ON users ({column})"))
+        # 多角色关联：存量用户按原 role 回填一条 user_roles（没有关联记录时才补）
+        await conn.execute(
+            text(
+                "INSERT INTO user_roles (user_id, role_id) "
+                "SELECT u.id, r.id FROM users u JOIN roles r ON r.code = u.role "
+                "WHERE NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)"
+            )
+        )
 
 
 async def prepare_schema() -> None:

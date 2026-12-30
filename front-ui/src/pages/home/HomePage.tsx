@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Bot, Camera, FileText, Home, Library, MessageSquare } from 'lucide-react'
 import { api, type Announcement, type DocumentItem } from '@shared/api'
+import { DocumentPreviewModal, type PreviewTarget } from '@/components/DocumentPreviewModal'
 
 export function HomePage() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [docs, setDocs] = useState<DocumentItem[]>([])
+  const [previewDoc, setPreviewDoc] = useState<PreviewTarget | null>(null)
   useEffect(() => {
     api.announcements().then(setAnnouncements).catch(() => undefined)
     api.documents().then(setDocs).catch(() => undefined)
@@ -38,10 +40,18 @@ export function HomePage() {
           <div className="panel-head"><h2>最近文档</h2><Link to="/docs" className="text-link">全部</Link></div>
           {docs.length === 0 && <p className="muted">暂无文档</p>}
           {docs.slice(0, 6).map((doc) => (
-            <div key={doc.id} className="list-row">
-              <span>{doc.filename}</span>
-              <span className="muted">{doc.scope === 'shared' ? '共享' : '个人'} · {doc.category}</span>
-            </div>
+            <button
+              type="button"
+              key={doc.id}
+              className="list-row recent-doc-row doc-preview-row"
+              title="点击预览完整文档"
+              onClick={() => setPreviewDoc({ id: doc.id, filename: doc.filename })}
+            >
+              <span className="recent-doc-name">{doc.filename}</span>
+              <span className="recent-doc-side">
+                <span className="muted">{doc.scope === 'shared' ? '共享' : '个人'} · {doc.category}</span>
+              </span>
+            </button>
           ))}
         </div>
         <div className="panel stack">
@@ -55,6 +65,7 @@ export function HomePage() {
           ))}
         </div>
       </div>
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
     </div>
   )
 }

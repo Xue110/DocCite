@@ -21,7 +21,7 @@ from app.schemas import (
     TaskTemplateOut,
     TodoOut,
 )
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_permission
 from app.services.agent_audit import log_event, log_step
 from app.services.automations import automation_to_dict, schedule_options
 from app.services.agent import (
@@ -39,20 +39,24 @@ logger = logging.getLogger(__name__)
 
 
 @router.get("/todos", response_model=list[TodoOut])
-async def list_todos(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_todos(user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Todo).where(Todo.user_id == user.id).order_by(Todo.id.desc()))
     return list(result.scalars())
 
 
 @router.get("/contacts", response_model=list[ContactOut])
 async def list_contacts(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """可选收件人：系统内处于启用状态的用户邮箱。"""
-    result = await db.execute(select(User).where(User.status == "active").order_by(User.id))
+    """可选收件人：系统内处于启用状态且绑定邮箱的用户（手机号注册用户可能没有邮箱）。"""
+    result = await db.execute(
+        select(User)
+        .where(User.status == "active", User.email.is_not(None), User.email != "")
+        .order_by(User.id)
+    )
     return [ContactOut(id=item.id, email=item.email) for item in result.scalars()]
 
 
 @router.get("/reminders", response_model=list[ReminderOut])
-async def list_reminders(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_reminders(user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(Reminder).where(Reminder.user_id == user.id).order_by(Reminder.remind_at.desc()).limit(20)
     )
@@ -60,7 +64,7 @@ async def list_reminders(user: User = Depends(get_current_user), db: AsyncSessio
 
 
 @router.get("/automations", response_model=list[AutomationOut])
-async def list_automations(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_automations(user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(Automation).where(Automation.user_id == user.id).order_by(Automation.id.desc()).limit(20)
     )
@@ -68,7 +72,7 @@ async def list_automations(user: User = Depends(get_current_user), db: AsyncSess
 
 
 @router.get("/automations/options")
-async def automation_options(user: User = Depends(get_current_user)) -> dict:
+async def automation_options(user: User = Depends(require_permission("agent.use"))) -> dict:
     """前台可查看的周期能力（频率、节假日策略、日历覆盖范围）。"""
     from app.services.calendar_cn import get_calendar
 
@@ -77,7 +81,7 @@ async def automation_options(user: User = Depends(get_current_user)) -> dict:
 
 
 @router.get("/runs", response_model=list[AgentRunOut])
-async def list_runs(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_runs(user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(AgentRun)
         .options(selectinload(AgentRun.steps))
@@ -90,7 +94,7 @@ async def list_runs(user: User = Depends(get_current_user), db: AsyncSession = D
 @router.get("/runs/{run_id}", response_model=AgentRunOut)
 async def get_run(
     run_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("agent.use")),
     db: AsyncSession = Depends(get_db),
 ) -> AgentRun:
     run = await load_run(db, user.id, run_id)
@@ -102,7 +106,7 @@ async def get_run(
 @router.post("/runs", response_model=AgentRunOut)
 async def start_run(
     payload: AgentStartRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("agent.use")),
     db: AsyncSession = Depends(get_db),
 ) -> AgentRun:
     parent: AgentRun | None = None
@@ -154,7 +158,7 @@ async def start_run(
 
 
 @router.get("/templates", response_model=list[TaskTemplateOut])
-async def list_templates(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_templates(user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(TaskTemplate).where(TaskTemplate.user_id == user.id).order_by(TaskTemplate.id.desc()).limit(50)
     )
@@ -163,7 +167,7 @@ async def list_templates(user: User = Depends(get_current_user), db: AsyncSessio
 
 @router.post("/templates", response_model=TaskTemplateOut)
 async def create_template(
-    payload: TaskTemplateIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    payload: TaskTemplateIn, user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)
 ) -> TaskTemplate:
     goal = payload.goal.strip()
     if not goal:
@@ -178,7 +182,7 @@ async def create_template(
 
 @router.delete("/templates/{template_id}")
 async def delete_template(
-    template_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    template_id: int, user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)
 ) -> dict:
     result = await db.execute(
         select(TaskTemplate).where(TaskTemplate.id == template_id, TaskTemplate.user_id == user.id)
@@ -192,7 +196,7 @@ async def delete_template(
 
 
 @router.get("/memories", response_model=list[MemoryOut])
-async def list_memories_api(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_memories_api(user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(UserMemory).where(UserMemory.user_id == user.id).order_by(UserMemory.id).limit(50)
     )
@@ -201,7 +205,7 @@ async def list_memories_api(user: User = Depends(get_current_user), db: AsyncSes
 
 @router.post("/memories", response_model=MemoryOut)
 async def create_memory(
-    payload: MemoryIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    payload: MemoryIn, user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)
 ) -> UserMemory:
     content = payload.content.strip()[:300]
     if not content:
@@ -223,7 +227,7 @@ async def create_memory(
 
 @router.delete("/memories/{memory_id}")
 async def delete_memory(
-    memory_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    memory_id: int, user: User = Depends(require_permission("agent.use")), db: AsyncSession = Depends(get_db)
 ) -> dict:
     result = await db.execute(
         select(UserMemory).where(UserMemory.id == memory_id, UserMemory.user_id == user.id)
@@ -240,7 +244,7 @@ async def delete_memory(
 async def approve_run(
     run_id: int,
     payload: AgentApprovalRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("agent.use")),
     db: AsyncSession = Depends(get_db),
 ) -> AgentRun:
     run = await load_run(db, user.id, run_id)

@@ -7,7 +7,7 @@ import { Markdown } from '@/components/Markdown'
 import { References } from '@/components/References'
 import { EmptyState } from '@/components/States'
 import { useAbortController } from '@/hooks'
-import { api, streamChat, type Conversation, type ExtractResult, type Message, type RagAnswer, type StreamEvent, type VisionConfig, type VisionRecordItem, type VisionResult } from '@shared/api'
+import { api, can, streamChat, type Conversation, type ExtractResult, type Message, type RagAnswer, type StreamEvent, type VisionConfig, type VisionRecordItem, type VisionResult } from '@shared/api'
 import { formatAnswerTime, formatSeconds } from '@/utils/format'
 
 export const META_STORAGE_KEY = 'doccite_chat_message_meta'
@@ -51,6 +51,7 @@ export function ChatPage() {
   const [citations, setCitations] = useState<RagAnswer['citations']>([])
   const [quotes, setQuotes] = useState<QuoteRef[]>([])
   const [selectionPopover, setSelectionPopover] = useState<{ text: string; role: string; x: number; y: number } | null>(null)
+  const [canVision, setCanVision] = useState(false)
   const [visionConfig, setVisionConfig] = useState<VisionConfig | null>(null)
   const [detectType, setDetectType] = useState('ADVANCED_GENERAL')
   const [imageUrl, setImageUrl] = useState('')
@@ -225,8 +226,17 @@ export function ChatPage() {
 
   useEffect(() => { refreshList().catch((err) => setError(err.message)) }, [])
   useEffect(() => {
-    api.visionConfig().then(setVisionConfig).catch((err) => setVisionError(err.message))
-    api.visionHistory().then(setVisionHistory).catch(() => undefined)
+    // 没有 vision.use 权限的账号不请求视觉接口，也不显示图片/识别入口
+    let cancelled = false
+    api.me()
+      .then((me) => {
+        if (cancelled || !can(me, 'vision.use')) return
+        setCanVision(true)
+        api.visionConfig().then((cfg) => { if (!cancelled) setVisionConfig(cfg) }).catch((err) => { if (!cancelled) setVisionError(err.message) })
+        api.visionHistory().then((rows) => { if (!cancelled) setVisionHistory(rows) }).catch(() => undefined)
+      })
+      .catch(() => undefined)
+    return () => { cancelled = true }
   }, [])
   useEffect(() => {
     api.meta().then((meta) => {
@@ -490,120 +500,122 @@ export function ChatPage() {
               <p>待办：{extract.action_items.join('；')}</p>
             </div>
           )}
-          <div className="chat-vision">
-            <div className="chat-vision-bar">
-              <button type="button" className={`icon-btn ${visionPanel ? 'on' : ''}`} onClick={() => setVisionPanel((value) => !value)}><ImagePlus size={15} />图片</button>
-              {imageUrl ? (
-                <>
-                  <img className="vision-attach-thumb" src={imageUrl} alt="上传的图片" />
-                  <span className="chat-vision-name">{imageName || '已上传图片'}</span>
-                  {recognitionSummary && <span className="vision-ctx-flag"><Check size={12} />已识别 {visionResult?.items.length} 条</span>}
-                  <button className="icon-btn" type="button" title="移除图片" onClick={clearImage}><X size={14} /></button>
-                </>
-              ) : (
-                <span className="muted chat-vision-hint">上传图片并识别，回答会带上图片与识别结果</span>
-              )}
-            </div>
-            {visionPanel && (
-              <div className="chat-vision-panel">
-                {visionConfig && !visionConfig.oss_ready && (
-                  <p className="vision-notice">图片上传服务暂不可用，暂时无法上传图片，请联系管理员。</p>
+          {canVision && (
+            <div className="chat-vision">
+              <div className="chat-vision-bar">
+                <button type="button" className={`icon-btn ${visionPanel ? 'on' : ''}`} onClick={() => setVisionPanel((value) => !value)}><ImagePlus size={15} />图片</button>
+                {imageUrl ? (
+                  <>
+                    <img className="vision-attach-thumb" src={imageUrl} alt="上传的图片" />
+                    <span className="chat-vision-name">{imageName || '已上传图片'}</span>
+                    {recognitionSummary && <span className="vision-ctx-flag"><Check size={12} />已识别 {visionResult?.items.length} 条</span>}
+                    <button className="icon-btn" type="button" title="移除图片" onClick={clearImage}><X size={14} /></button>
+                  </>
+                ) : (
+                  <span className="muted chat-vision-hint">上传图片并识别，回答会带上图片与识别结果</span>
                 )}
-                {visionConfig?.active_engine === 'unconfigured' && (
-                  <p className="vision-notice">图片识别服务暂不可用，暂时无法识别图片，请联系管理员。</p>
-                )}
-                <div className="vision-types">
-                  {(visionConfig?.types || []).map((item) => (
-                    <button
-                      type="button"
-                      key={item.code}
-                      className={`vision-type-pill ${detectType === item.code ? 'active' : ''}`}
-                      onClick={() => setDetectType(item.code)}
-                    >{item.name}</button>
-                  ))}
-                </div>
-                <div
-                  className={`vision-dropzone chat-vision-drop ${dragging ? 'dragging' : ''} ${imageUrl ? 'has-image' : ''}`}
-                  onClick={() => fileRef.current?.click()}
-                  onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
-                  onDragLeave={() => setDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    setDragging(false)
-                    const file = e.dataTransfer.files?.[0]
-                    if (file) void handleImageFile(file)
-                  }}
-                >
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      if (file) void handleImageFile(file)
-                      e.target.value = ''
-                    }}
-                  />
-                  {uploading ? (
-                    <span className="vision-drop-hint"><LoaderCircle size={22} className="spin" /><strong>正在上传图片...</strong></span>
-                  ) : imageUrl ? (
-                    <img className="chat-vision-preview" src={imageUrl} alt="图片预览" />
-                  ) : (
-                    <span className="vision-drop-hint"><UploadCloud size={22} /><strong>点击、拖拽或粘贴图片</strong><span>JPG / PNG / WEBP，最大 10MB</span></span>
+              </div>
+              {visionPanel && (
+                <div className="chat-vision-panel">
+                  {visionConfig && !visionConfig.oss_ready && (
+                    <p className="vision-notice">图片上传服务暂不可用，暂时无法上传图片，请联系管理员。</p>
                   )}
-                </div>
-                <div className="chat-vision-actions">
-                  <Button 
-                    disabled={!imageUrl || detecting || visionConfig?.active_engine === 'unconfigured'}
-                    onClick={() => void runDetect()}><Zap size={14} />{detecting ? '识别中...' : '识别图片'}</Button>
-                  {visionResult && visionResult.latency_ms > 0 && <span className="muted">耗时 {formatSeconds(visionResult.latency_ms)}</span>}
-                  <button className="text-link" type="button" onClick={() => setVisionPanel(false)}>收起</button>
-                </div>
-                {visionError && <p className="danger">{visionError}</p>}
-                {visionResult && visionResult.items.length > 0 && (
-                  <div className="vision-result-list">
-                    {visionResult.items.map((item, index) => (
-                      <div className="vision-result-card" key={`${item.name}-${index}`}>
-                        <div className="vision-result-top">
-                          <span className="vision-rank">#{index + 1}</span>
-                          <strong>{item.name}</strong>
-                          {item.root && <span className="vision-root">{item.root}</span>}
-                          <span className="vision-score">{Math.round(item.score * 1000) / 10}%</span>
-                        </div>
-                        <div className="vision-bar"><i style={{ width: `${Math.max(2, Math.round(item.score * 100))}%` }} /></div>
-                        {item.description && <p className="vision-desc">{item.description}</p>}
-                        {item.baike_url && <a className="vision-link" href={item.baike_url} target="_blank" rel="noreferrer">查看百科</a>}
-                      </div>
+                  {visionConfig?.active_engine === 'unconfigured' && (
+                    <p className="vision-notice">图片识别服务暂不可用，暂时无法识别图片，请联系管理员。</p>
+                  )}
+                  <div className="vision-types">
+                    {(visionConfig?.types || []).map((item) => (
+                      <button
+                        type="button"
+                        key={item.code}
+                        className={`vision-type-pill ${detectType === item.code ? 'active' : ''}`}
+                        onClick={() => setDetectType(item.code)}
+                      >{item.name}</button>
                     ))}
                   </div>
-                )}
-                {visionHistory.length > 0 && (
-                  <div className="chat-vision-history">
-                    <div className="chat-vision-history-head"><Layers size={13} />识别历史</div>
-                    <div className="vision-history-list">
-                      {visionHistory.map((item) => (
-                        <div className="vision-history-item" key={item.id}>
-                          <button type="button" onClick={() => restoreRecord(item)}>
-                            <img src={item.image_url} alt="" />
-                            <span><strong>{item.items[0]?.name || item.detect_type}</strong><small>{item.created_at.slice(5, 16).replace('T', ' ')}</small></span>
-                          </button>
-                          <button className="icon-btn" type="button" title="删除记录" onClick={async () => {
-                            try {
-                              await api.deleteVisionRecord(item.id)
-                              setVisionHistory((prev) => prev.filter((row) => row.id !== item.id))
-                            } catch (err) {
-                              setVisionError(err instanceof Error ? err.message : '删除失败')
-                            }
-                          }}><Trash2 size={13} /></button>
+                  <div
+                    className={`vision-dropzone chat-vision-drop ${dragging ? 'dragging' : ''} ${imageUrl ? 'has-image' : ''}`}
+                    onClick={() => fileRef.current?.click()}
+                    onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+                    onDragLeave={() => setDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      setDragging(false)
+                      const file = e.dataTransfer.files?.[0]
+                      if (file) void handleImageFile(file)
+                    }}
+                  >
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={(e) => {
+                        const file = e.target.files?.[0]
+                        if (file) void handleImageFile(file)
+                        e.target.value = ''
+                      }}
+                    />
+                    {uploading ? (
+                      <span className="vision-drop-hint"><LoaderCircle size={22} className="spin" /><strong>正在上传图片...</strong></span>
+                    ) : imageUrl ? (
+                      <img className="chat-vision-preview" src={imageUrl} alt="图片预览" />
+                    ) : (
+                      <span className="vision-drop-hint"><UploadCloud size={22} /><strong>点击、拖拽或粘贴图片</strong><span>JPG / PNG / WEBP，最大 10MB</span></span>
+                    )}
+                  </div>
+                  <div className="chat-vision-actions">
+                    <Button 
+                      disabled={!imageUrl || detecting || visionConfig?.active_engine === 'unconfigured'}
+                      onClick={() => void runDetect()}><Zap size={14} />{detecting ? '识别中...' : '识别图片'}</Button>
+                    {visionResult && visionResult.latency_ms > 0 && <span className="muted">耗时 {formatSeconds(visionResult.latency_ms)}</span>}
+                    <button className="text-link" type="button" onClick={() => setVisionPanel(false)}>收起</button>
+                  </div>
+                  {visionError && <p className="danger">{visionError}</p>}
+                  {visionResult && visionResult.items.length > 0 && (
+                    <div className="vision-result-list">
+                      {visionResult.items.map((item, index) => (
+                        <div className="vision-result-card" key={`${item.name}-${index}`}>
+                          <div className="vision-result-top">
+                            <span className="vision-rank">#{index + 1}</span>
+                            <strong>{item.name}</strong>
+                            {item.root && <span className="vision-root">{item.root}</span>}
+                            <span className="vision-score">{Math.round(item.score * 1000) / 10}%</span>
+                          </div>
+                          <div className="vision-bar"><i style={{ width: `${Math.max(2, Math.round(item.score * 100))}%` }} /></div>
+                          {item.description && <p className="vision-desc">{item.description}</p>}
+                          {item.baike_url && <a className="vision-link" href={item.baike_url} target="_blank" rel="noreferrer">查看百科</a>}
                         </div>
                       ))}
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
+                  {visionHistory.length > 0 && (
+                    <div className="chat-vision-history">
+                      <div className="chat-vision-history-head"><Layers size={13} />识别历史</div>
+                      <div className="vision-history-list">
+                        {visionHistory.map((item) => (
+                          <div className="vision-history-item" key={item.id}>
+                            <button type="button" onClick={() => restoreRecord(item)}>
+                              <img src={item.image_url} alt="" />
+                              <span><strong>{item.items[0]?.name || item.detect_type}</strong><small>{item.created_at.slice(5, 16).replace('T', ' ')}</small></span>
+                            </button>
+                            <button className="icon-btn" type="button" title="删除记录" onClick={async () => {
+                              try {
+                                await api.deleteVisionRecord(item.id)
+                                setVisionHistory((prev) => prev.filter((row) => row.id !== item.id))
+                              } catch (err) {
+                                setVisionError(err instanceof Error ? err.message : '删除失败')
+                              }
+                            }}><Trash2 size={13} /></button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <div className="composer">
             {quotes.length > 0 && (
               <div className="quote-strip">
@@ -622,8 +634,9 @@ export function ChatPage() {
               ref={inputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="输入问题，按 Enter 发送；可直接粘贴图片"
+              placeholder={canVision ? '输入问题，按 Enter 发送；可直接粘贴图片' : '输入问题，按 Enter 发送'}
               onPaste={(e) => {
+                if (!canVision) return
                 const file = Array.from(e.clipboardData.files).find((item) => item.type.startsWith('image/'))
                 if (file) {
                   e.preventDefault()

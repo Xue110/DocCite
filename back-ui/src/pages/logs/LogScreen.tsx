@@ -110,25 +110,44 @@ export function LogScreen() {
   }, [summary, days])
 
   const categoryOption = useMemo<EChartsOption>(() => {
-    const rows = summary?.categories ?? []
+    const rows = [...(summary?.categories ?? [])].sort((a, b) => b.value - a.value)
+    // 只展示占比靠前的分类，其余合并为「其他」，保证每个扇区都能带出数据标签
+    const top = rows.slice(0, 6)
+    const restTotal = rows.slice(6).reduce((sum, item) => sum + item.value, 0)
+    const data = restTotal > 0 ? [...top, { name: '其他', value: restTotal }] : top
+    const hasData = data.some((item) => item.value > 0)
     return {
       backgroundColor: 'transparent',
-      color: ['#6b7bff', '#ff5d7a', '#ffb454', '#3fd6a8', '#5ec8ff', '#b58cff', '#ff8f6b', '#8a94b8'],
-      tooltip: { ...TOOLTIP, trigger: 'item' },
-      legend: {
-        orient: 'vertical', right: 4, top: 'middle', itemWidth: 10, itemHeight: 10,
-        textStyle: { color: '#a7b0d4', fontSize: 11 },
-      },
+      color: ['#6b7bff', '#ff5d7a', '#ffb454', '#3fd6a8', '#5ec8ff', '#b58cff', '#8a94b8'],
+      tooltip: hasData ? { ...TOOLTIP, trigger: 'item', formatter: '{b}<br/>{c} 条（{d}%）' } : { show: false },
       series: [
         {
           type: 'pie',
-          radius: ['46%', '72%'],
-          center: ['36%', '52%'],
+          radius: ['42%', '66%'],
+          center: ['50%', '50%'],
+          minAngle: 4,
           avoidLabelOverlap: true,
           itemStyle: { borderColor: '#0f1430', borderWidth: 2, borderRadius: 4 },
-          label: { color: '#d6dcf7', fontSize: 11, formatter: '{b}\n{c}' },
-          labelLine: { lineStyle: { color: 'rgba(167,176,212,0.45)' } },
-          data: rows.length ? rows : [{ name: '暂无日志', value: 1 }],
+          // 关闭重叠隐藏，确保每个扇区都展示数据标签
+          labelLayout: { hideOverlap: false },
+          label: {
+            show: hasData,
+            position: 'outer',
+            alignTo: 'labelLine',
+            bleedMargin: 4,
+            color: '#e2e7ff',
+            fontSize: 11,
+            lineHeight: 15,
+            formatter: '{b}\n{c} 条 · {d}%',
+          },
+          labelLine: {
+            show: hasData,
+            length: 10,
+            length2: 10,
+            smooth: 0.2,
+            lineStyle: { color: 'rgba(167,176,212,0.5)', width: 1 },
+          },
+          data: hasData ? data : [{ name: '暂无日志', value: 1 }],
         },
       ],
     }
@@ -159,7 +178,7 @@ export function LogScreen() {
             options={[{ value: 1, label: '近 24 小时' }, { value: 7, label: '近 7 天' }, { value: 30, label: '近 30 天' }]}
           />
           <Button onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</Button>
-          <Button onClick={() => navigate('/logs')}><ArrowLeft size={15} />返回日志列表</Button>
+          <Button onClick={() => navigate('/')}><ArrowLeft size={15} />返回首页</Button>
         </div>
       </header>
 
@@ -194,11 +213,11 @@ export function LogScreen() {
       <section className="log-screen-charts">
         <div className="screen-panel trend">
           <div className="screen-panel-title">错误 / 警告趋势（按{summary?.days && summary.days > 1 ? '天' : '小时'}）</div>
-          <Chart option={trendOption} height={252} />
+          <Chart option={trendOption} height={268} />
         </div>
         <div className="screen-panel category">
-          <div className="screen-panel-title">日志分类分布</div>
-          <Chart option={categoryOption} height={252} />
+          <div className="screen-panel-title">日志分类分布 <em>标签显示条数与占比</em></div>
+          <Chart option={categoryOption} height={268} />
         </div>
       </section>
 

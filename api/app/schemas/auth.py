@@ -47,6 +47,12 @@ class PhoneLoginIn(BaseModel):
     phone: str = Field(pattern=PHONE_PATTERN)
     code: str = Field(min_length=4, max_length=8)
 
+class SsoExchangeIn(BaseModel):
+    """用一次性票据换取登录态（前台 ↔ 后台身份切换）。"""
+
+    code: str = Field(min_length=10, max_length=128)
+
+
 class UserCreate(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6, max_length=72)
@@ -57,14 +63,30 @@ class UserOut(BaseModel):
     username: str | None = None
     phone: str | None = None
     role: str = "user"
+    roles: list[str] = []
     status: str = "active"
     permissions: list[str] = []
 
     model_config = {"from_attributes": True}
 
+class AdminUserCreate(BaseModel):
+    """后台新增用户：可同时指定多个角色，默认体验人员。"""
+
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=72)
+    username: str = ""
+    roles: list[str] = []
+
 class UserAdminUpdate(BaseModel):
+    """后台修改用户：角色可多选，账号信息（用户名 / 邮箱 / 手机号）与密码均可修改。"""
+
     role: str | None = None
+    roles: list[str] | None = None
     status: Literal["active", "disabled"] | None = None
+    username: str | None = None
+    email: EmailStr | None = None
+    phone: str | None = None
+    password: str | None = Field(default=None, min_length=6, max_length=72)
 
 class RoleIn(BaseModel):
     code: str = Field(min_length=2, max_length=40)

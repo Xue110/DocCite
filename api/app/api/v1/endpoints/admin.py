@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -15,14 +16,19 @@ from app.models import (
     Chunk,
     Conversation,
     Document,
+    Message,
     Permission,
     Role,
     RolePermission,
     UsageLog,
     User,
+    UserRole,
     VisionEvent,
 )
 from app.schemas import (
+    PHONE_PATTERN,
+    USERNAME_PATTERN,
+    AdminUserCreate,
     AgentRunOut,
     AnnouncementIn,
     AnnouncementOut,
@@ -50,6 +56,7 @@ from app.services.ingest import ingest_document, reindex_document
 from app.services.llm import LLMError, complete, list_models, using_mock
 from app.services.notify import NotifyError, send_email, send_webhook
 from app.services.runtime import public_settings, save_settings
+from app.services.rbac import ensure_user_role, get_user_role_codes, set_user_roles
 from app.services.vision import test_capabilities, vision_capabilities
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -73,7 +80,14 @@ async def overview(admin: User = Depends(require_permission("admin.overview")), 
 
     kind_rows = (await db.execute(select(UsageLog.kind, func.count(UsageLog.id)).group_by(UsageLog.kind))).all()
     scope_rows = (await db.execute(select(Document.scope, func.count(Document.id)).group_by(Document.scope))).all()
-    role_rows = (await db.execute(select(User.role, func.count(User.id)).group_by(User.role))).all()
+    role_rows = (
+        await db.execute(
+            select(Role.code, func.count(UserRole.id))
+            .join(UserRole, UserRole.role_id == Role.id)
+            .group_by(Role.code)
+            .order_by(Role.code)
+        )
+    ).all()
     rating_rows = (await db.execute(select(AnswerFeedback.rating, func.count(AnswerFeedback.id)).group_by(AnswerFeedback.rating))).all()
     day_col = func.date(UsageLog.created_at)
     day_rows = (
@@ -413,34 +427,62 @@ async def test_storage_service(
     return await _run_service_test(db, admin, "storage")
 
 
+def _user_out(user: User, roles: list[str]) -> UserOut:
+    data = UserOut.model_validate(user)
+    data.roles = roles or ([user.role] if user.role else [])
+    return data
+
+
 @router.get("/users", response_model=list[UserOut])
 async def list_users(admin: User = Depends(require_permission("admin.users")), db: AsyncSession = Depends(get_db)):
     _ = admin
-    result = await db.execute(select(User).order_by(User.id.asc()))
-    return list(result.scalars())
+    users = list((await db.execute(select(User).order_by(User.id.asc()))).scalars())
+    rows = (
+        await db.execute(
+            select(UserRole.user_id, Role.code)
+            .join(Role, Role.id == UserRole.role_id)
+            .order_by(Role.id.asc())
+        )
+    ).all()
+    role_map: dict[int, list[str]] = {}
+    for uid, code in rows:
+        role_map.setdefault(uid, []).append(code)
+    return [_user_out(user, role_map.get(user.id, [])) for user in users]
 
 
 @router.post("/users", response_model=UserOut)
 async def create_user(
-    payload: UserCreate,
+    payload: AdminUserCreate,
     admin: User = Depends(require_permission("admin.users")),
     db: AsyncSession = Depends(get_db),
-) -> User:
+) -> UserOut:
     _ = admin
     email = payload.email.lower()
     exists = await db.execute(select(User).where(User.email == email))
     if exists.scalar_one_or_none() is not None:
         raise HTTPException(status_code=409, detail="这个邮箱已经存在")
-    username = email.split("@", 1)[0]
-    if await get_user_by_username(db, username):
-        username = None
+    username = (payload.username or "").strip()
+    if username:
+        if not re.fullmatch(USERNAME_PATTERN, username):
+            raise HTTPException(status_code=400, detail="用户名需为 2-30 位文字、字母、数字或 . _ -")
+        if await get_user_by_username(db, username):
+            raise HTTPException(status_code=409, detail="这个用户名已被使用")
+    else:
+        username = email.split("@", 1)[0]
+        if await get_user_by_username(db, username):
+            username = None
     user = User(email=email, username=username, password_hash=hash_password(payload.password), role="user", status="active")
     db.add(user)
     await db.flush()
+    try:
+        await set_user_roles(db, user, payload.roles or ["user"])
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     await seed_user_handbook(db, user.id)
     await db.commit()
     await db.refresh(user)
-    return user
+    return _user_out(user, await get_user_role_codes(db, user))
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)
@@ -449,22 +491,58 @@ async def update_user(
     payload: UserAdminUpdate,
     admin: User = Depends(require_permission("admin.users")),
     db: AsyncSession = Depends(get_db),
-) -> User:
+) -> UserOut:
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="用户不存在")
+    fields = payload.model_fields_set
     if user.id == admin.id and payload.status == "disabled":
         raise HTTPException(status_code=400, detail="不能停用当前管理员账号")
-    if payload.role:
-        role = (await db.execute(select(Role).where(Role.code == payload.role))).scalar_one_or_none()
-        if role is None:
-            raise HTTPException(status_code=400, detail="角色不存在")
-        user.role = payload.role
+
+    # 账号信息：用户名 / 邮箱 / 手机号
+    if "username" in fields:
+        raw = (payload.username or "").strip()
+        if raw and not re.fullmatch(USERNAME_PATTERN, raw):
+            raise HTTPException(status_code=400, detail="用户名需为 2-30 位文字、字母、数字或 . _ -")
+        if raw:
+            taken = await db.scalar(select(func.count(User.id)).where(User.username == raw, User.id != user.id))
+            if taken:
+                raise HTTPException(status_code=409, detail="这个用户名已被使用")
+        user.username = raw or None
+    if "email" in fields and payload.email is not None:
+        email = str(payload.email).strip().lower()
+        if email:
+            taken = await db.scalar(select(func.count(User.id)).where(User.email == email, User.id != user.id))
+            if taken:
+                raise HTTPException(status_code=409, detail="这个邮箱已经存在")
+            user.email = email
+    if "phone" in fields and payload.phone is not None:
+        phone = payload.phone.strip()
+        if phone and not re.fullmatch(PHONE_PATTERN, phone):
+            raise HTTPException(status_code=400, detail="手机号格式不正确")
+        if phone:
+            taken = await db.scalar(select(func.count(User.id)).where(User.phone == phone, User.id != user.id))
+            if taken:
+                raise HTTPException(status_code=409, detail="这个手机号已被使用")
+        user.phone = phone or None
+    if payload.password:
+        user.password_hash = hash_password(payload.password)
+
+    # 角色：支持多角色（roles）；旧字段 role 仍兼容，等价于只配置这一个角色
+    if "roles" in fields or payload.role:
+        if user.id == admin.id:
+            raise HTTPException(status_code=400, detail="不能修改当前登录账号的角色")
+        codes = payload.roles if payload.roles is not None else [payload.role or ""]
+        try:
+            await set_user_roles(db, user, codes)
+        except ValueError as exc:
+            await db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload.status:
         user.status = payload.status
     await db.commit()
     await db.refresh(user)
-    return user
+    return _user_out(user, await get_user_role_codes(db, user))
 
 
 @router.get("/documents", response_model=list[DocumentOut])
@@ -574,6 +652,50 @@ async def list_conversations(admin: User = Depends(require_permission("admin.aud
         {"id": item.id, "title": item.title, "user_id": item.user_id, "email": email, "created_at": item.created_at}
         for item, email in result.all()
     ]
+
+
+@router.get("/conversations/{conversation_id}/messages")
+async def admin_conversation_messages(
+    conversation_id: int,
+    admin: User = Depends(require_permission("admin.audit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """后台查看某个会话的完整对话历史（只读）。"""
+    _ = admin
+    found = (
+        await db.execute(
+            select(Conversation, user_label_column())
+            .join(User, User.id == Conversation.user_id)
+            .where(Conversation.id == conversation_id)
+        )
+    ).first()
+    if found is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    conversation, email = found
+    rows = (
+        await db.execute(
+            select(Message).where(Message.conversation_id == conversation_id).order_by(Message.id.asc())
+        )
+    ).scalars().all()
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "email": email,
+        "user_id": conversation.user_id,
+        "created_at": conversation.created_at,
+        "messages": [
+            {
+                "id": item.id,
+                "role": item.role,
+                "content": item.content,
+                "created_at": item.created_at,
+                "prompt_tokens": item.prompt_tokens,
+                "completion_tokens": item.completion_tokens,
+                "cost": item.cost,
+            }
+            for item in rows
+        ],
+    }
 
 
 @router.get("/usage")
@@ -853,9 +975,10 @@ async def delete_role(
         raise HTTPException(status_code=404, detail="角色不存在")
     if role.builtin:
         raise HTTPException(status_code=400, detail="内置角色不能删除")
-    in_use = await db.scalar(select(func.count(User.id)).where(User.role == role.code))
+    in_use = await db.scalar(select(func.count(UserRole.id)).where(UserRole.role_id == role.id))
     if in_use:
         raise HTTPException(status_code=400, detail="仍有用户使用该角色")
+    await db.execute(delete(UserRole).where(UserRole.role_id == role.id))
     await db.execute(delete(RolePermission).where(RolePermission.role_id == role.id))
     await db.delete(role)
     await db.commit()

@@ -190,7 +190,7 @@ export function KnowledgePage() {
             </div>
             <div className="modal-list">
               {badCases.length === 0 && <p className="muted">还没有坏例。</p>}
-              {badCases.map((item) => <div key={item.id} className="list-row"><span>{item.question}</span><span className="muted">{item.kind} · {item.note}</span></div>)}
+              {badCases.map((item) => <div key={item.id} className="list-row"><span>{item.question}</span><span className="muted">{{ chunk: '切分问题', retrieve: '召回问题', generate: '生成问题' }[item.kind] || item.kind} · {item.note}</span></div>)}
             </div>
         </div>
       </Modal>

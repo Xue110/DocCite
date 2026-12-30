@@ -10,6 +10,7 @@ from app.schemas import (
     CategoryItem,
     CategoryResponse,
     ChunkOut,
+    DocumentContent,
     DocumentOut,
     DocumentShareIn,
     DocumentShareOut,
@@ -21,10 +22,10 @@ from app.schemas import (
     RagAskResponse,
     UrlIngestRequest,
 )
-from app.core.security import get_current_user, user_label_column
+from app.core.security import get_current_user, require_permission, user_label_column
 from app.services.documents import UploadTooLargeError, extract_text, read_upload_limit
 from app.services.ingest import apply_new_version, ingest_document, ingest_url
-from app.services.rag import answer_question, get_document_with_chunks, list_documents
+from app.services.rag import answer_question, get_document_with_chunks, list_documents, visible_documents_clause
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
@@ -100,7 +101,7 @@ async def categories(
 async def upload_document(
     file: UploadFile = File(...),
     category: str = Form("个人资料"),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentOut:
     try:
@@ -127,7 +128,7 @@ async def upload_document(
 @router.post("/documents/url", response_model=DocumentOut)
 async def upload_from_url(
     payload: UrlIngestRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentOut:
     try:
@@ -135,6 +136,40 @@ async def upload_from_url(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await _doc_payload(db, user, document)
+
+
+@router.get("/documents/{document_id}/content", response_model=DocumentContent)
+async def document_content(
+    document_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentContent:
+    """返回文档完整正文，供「预览完整文档」使用；仅本人、全员共享或定向共享给自己的文档可见。"""
+    document = (
+        await db.execute(
+            select(Document).where(Document.id == document_id, visible_documents_clause(user.id))
+        )
+    ).scalar_one_or_none()
+    if document is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    content = document.content or ""
+    if not content.strip():
+        # 历史文档正文可能未落 content，退回用切片顺序拼接
+        chunk_rows = (
+            await db.execute(
+                select(Chunk.content).where(Chunk.document_id == document.id).order_by(Chunk.chunk_index)
+            )
+        ).scalars().all()
+        content = "\n\n".join(chunk_rows)
+    return DocumentContent(
+        id=document.id,
+        filename=document.filename,
+        category=document.category or "未分类",
+        content_type=document.content_type or "text/plain",
+        char_count=document.char_count or len(content),
+        version=document.version or 1,
+        content=content,
+    )
 
 
 @router.get("/documents/{document_id}/chunks", response_model=list[ChunkOut])
@@ -161,7 +196,7 @@ async def document_chunks(
 @router.delete("/documents/{document_id}")
 async def delete_document(
     document_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     document = await get_document_with_chunks(db, user.id, document_id)
@@ -211,7 +246,7 @@ async def list_document_shares(
 async def set_document_shares(
     document_id: int,
     payload: DocumentShareIn,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     document = await get_document_with_chunks(db, user.id, document_id)
@@ -255,7 +290,7 @@ async def set_document_shares(
 async def remove_document_share(
     document_id: int,
     shared_user_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     document = await get_document_with_chunks(db, user.id, document_id)
@@ -317,7 +352,7 @@ async def overwrite_document(
     file: UploadFile | None = File(None),
     content: str = Form(""),
     note: str = Form(""),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentOut:
     document = await get_document_with_chunks(db, user.id, document_id)
@@ -356,7 +391,7 @@ async def overwrite_document(
 async def restore_document_version(
     document_id: int,
     version: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("docs.manage")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentOut:
     document = await get_document_with_chunks(db, user.id, document_id)
@@ -382,7 +417,7 @@ async def restore_document_version(
 @router.post("/ask", response_model=RagAskResponse)
 async def ask(
     payload: RagAskRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("knowledge.ask")),
     db: AsyncSession = Depends(get_db),
 ) -> RagAskResponse:
     from app.services.runtime import task_model
@@ -426,7 +461,7 @@ async def list_bad_cases(user: User = Depends(get_current_user), db: AsyncSessio
 @router.post("/bad-cases", response_model=BadCaseOut)
 async def create_bad_case(
     payload: BadCaseCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("knowledge.ask")),
     db: AsyncSession = Depends(get_db),
 ) -> BadCase:
     item = BadCase(user_id=user.id, kind=payload.kind, question=payload.question, note=payload.note)
@@ -439,7 +474,7 @@ async def create_bad_case(
 @router.post("/feedback", response_model=FeedbackOut)
 async def create_feedback(
     payload: FeedbackCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("knowledge.ask")),
     db: AsyncSession = Depends(get_db),
 ) -> AnswerFeedback:
     item = AnswerFeedback(

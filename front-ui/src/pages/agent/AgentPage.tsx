@@ -11,6 +11,7 @@ export type AgentStepView = AgentRun['steps'][number]
 export const AGENT_STATUS: Record<string, { label: string; tone: string }> = {
   running: { label: '执行中', tone: 'running' },
   completed: { label: '已完成', tone: 'done' },
+  failed: { label: '执行失败', tone: 'rejected' },
   awaiting_approval: { label: '等待确认', tone: 'waiting' },
   rejected: { label: '已拒绝', tone: 'rejected' },
   stopped: { label: '已停止', tone: 'stopped' },
@@ -383,6 +384,7 @@ export function AgentPage() {
   )
   const [goal, setGoal] = useState('')
   const [run, setRun] = useState<AgentRun | null>(null)
+  const [runs, setRuns] = useState<AgentRun[]>([])
   const [todos, setTodos] = useState<TodoItem[]>([])
   const [reminders, setReminders] = useState<ReminderItem[]>([])
   const [automations, setAutomations] = useState<AutomationItem[]>([])
@@ -400,13 +402,14 @@ export function AgentPage() {
   const goalRef = useRef<TextAreaRef>(null)
 
   async function refreshTodos() {
-    const [todoRows, reminderRows, contactRows, automationRows, templateRows, memoryRows] = await Promise.all([
+    const [todoRows, reminderRows, contactRows, automationRows, templateRows, memoryRows, runRows] = await Promise.all([
       api.todos(),
       api.reminders(),
       api.contacts(),
       api.automations(),
       api.templates(),
       api.memories(),
+      api.agentRuns(),
     ])
     setTodos(todoRows)
     setReminders(reminderRows)
@@ -414,6 +417,7 @@ export function AgentPage() {
     setAutomations(automationRows)
     setTemplates(templateRows)
     setMemories(memoryRows)
+    setRuns(runRows)
   }
 
   useEffect(() => { refreshTodos().catch((err) => setError(err.message)) }, [])
@@ -458,6 +462,7 @@ export function AgentPage() {
     try {
       const next = await api.approve(run.id, approved, secondConfirm)
       setRun(next)
+      setRuns((prev) => prev.map((item) => (item.id === next.id ? next : item)))
       await refreshTodos()
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作确认失败')
@@ -515,6 +520,14 @@ export function AgentPage() {
     setGoal('')
     setReplayIndex(null)
     window.setTimeout(() => goalRef.current?.focus(), 30)
+  }
+
+  /** 点击历史任务记录：只读查看该次任务的完整执行过程与结果 */
+  function openRunRecord(item: AgentRun) {
+    setRun(item)
+    setReplayIndex(null)
+    setParentRun(null)
+    setError('')
   }
 
   const steps = run ? [...run.steps].sort((a, b) => a.step_index - b.step_index || a.id - b.id) : []
@@ -698,6 +711,36 @@ export function AgentPage() {
                 {starting ? '执行中...' : '开始执行'}
               </Button>
             </div>
+          </div>
+
+          <div className="agent-history">
+            <div className="agent-section-head">
+              <h2><History size={16} />我的任务记录</h2>
+              <span className="muted">共 {runs.length} 条 · 点击任意记录查看执行详情</span>
+            </div>
+            {runs.length === 0 ? (
+              <p className="muted agent-side-empty">暂无任务记录，执行一次任务后会保存在这里。</p>
+            ) : (
+              <div className="agent-history-list">
+                {runs.map((item) => {
+                  const meta = AGENT_STATUS[item.status] || { label: item.status, tone: 'stopped' }
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      className={`agent-history-item ${run?.id === item.id ? 'active' : ''}`}
+                      onClick={() => openRunRecord(item)}
+                    >
+                      <span className={`agent-status ${meta.tone}`}>{meta.label}</span>
+                      <span className="agent-history-goal">{item.goal}</span>
+                      <span className="agent-history-meta muted">
+                        #{item.id} · {item.steps.length} 步{item.created_at ? ` · ${new Date(item.created_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           {run && (

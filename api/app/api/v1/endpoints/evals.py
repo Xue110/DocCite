@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import Announcement, EvalCase, EvalRun, UsageLog, User
 from app.schemas import AnnouncementOut, EvalCaseOut, EvalRunOut, UsageSummary
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_permission
 from app.services.evals import generate_eval_cases, run_evals
 from app.services.llm import LLMError, using_mock
 from app.services.runtime import get_runtime
@@ -40,7 +40,7 @@ async def announcements(db: AsyncSession = Depends(get_db), user: User = Depends
 
 
 @router.get("/usage", response_model=UsageSummary)
-async def usage(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> UsageSummary:
+async def usage(user: User = Depends(require_permission("evals.view")), db: AsyncSession = Depends(get_db)) -> UsageSummary:
     result = await db.execute(
         select(
             func.count(UsageLog.id),
@@ -61,12 +61,12 @@ async def usage(user: User = Depends(get_current_user), db: AsyncSession = Depen
 
 
 @router.post("/evals/run", response_model=EvalRunOut)
-async def start_eval(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> EvalRun:
+async def start_eval(user: User = Depends(require_permission("evals.view")), db: AsyncSession = Depends(get_db)) -> EvalRun:
     return await run_evals(db, user.id)
 
 
 @router.get("/evals/latest", response_model=EvalRunOut | None)
-async def latest_eval(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def latest_eval(user: User = Depends(require_permission("evals.view")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(EvalRun).where(EvalRun.user_id == user.id).order_by(EvalRun.id.desc()).limit(1)
     )
@@ -74,13 +74,13 @@ async def latest_eval(user: User = Depends(get_current_user), db: AsyncSession =
 
 
 @router.get("/evals/cases", response_model=list[EvalCaseOut])
-async def list_generated_cases(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def list_generated_cases(user: User = Depends(require_permission("evals.view")), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(EvalCase).where(EvalCase.user_id == user.id).order_by(EvalCase.id.desc()))
     return list(result.scalars())
 
 
 @router.post("/evals/cases/generate", response_model=list[EvalCaseOut])
-async def create_generated_cases(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def create_generated_cases(user: User = Depends(require_permission("evals.view")), db: AsyncSession = Depends(get_db)):
     try:
         created = await generate_eval_cases(db, user.id)
     except ValueError as exc:
@@ -92,7 +92,7 @@ async def create_generated_cases(user: User = Depends(get_current_user), db: Asy
 
 @router.delete("/evals/cases/{case_id}")
 async def delete_generated_case(
-    case_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    case_id: int, user: User = Depends(require_permission("evals.view")), db: AsyncSession = Depends(get_db)
 ) -> dict:
     result = await db.execute(select(EvalCase).where(EvalCase.id == case_id, EvalCase.user_id == user.id))
     item = result.scalar_one_or_none()

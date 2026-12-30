@@ -1,12 +1,87 @@
-import { type ReactNode } from 'react'
-import { NavLink, useNavigate } from 'react-router-dom'
-import { Button } from 'antd'
-import { Activity, BookOpen, CalendarClock, Camera, HardDrive, KeyRound, LayoutDashboard, LogOut, Megaphone, MessagesSquare, ScrollText, ShieldCheck, Sparkles, Tags, Undo2, Users } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import {
+  Activity, AlertTriangle, BookOpen, Bot, CalendarClock, Camera, HardDrive, KeyRound, LayoutDashboard,
+  LibraryBig, Megaphone, MessagesSquare, Monitor, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, Tags,
+  UserCog, Users,
+} from 'lucide-react'
 import { api, can, clearToken, type UserInfo } from '@shared/api'
+import { ProfileModal } from '@shared/components/ProfileModal'
+import { SideMenu, type SideMenuItem } from '@shared/components/SideMenu'
+import { TopBar } from '@shared/components/TopBar'
+import { redirectToPortal } from '@shared/sso'
 import { FRONT_UI_URL } from '@/utils/env'
+
+/** 面包屑：按路由给出「分组 / 页面」路径，供顶栏左侧展示。 */
+function backCrumbs(pathname: string): string[] {
+  if (pathname === '/') return ['总览']
+  if (pathname.startsWith('/settings')) return ['平台配置', '模型与密钥']
+  if (pathname.startsWith('/vision')) return ['平台配置', '视觉识别服务']
+  if (pathname.startsWith('/storage')) return ['平台配置', '图片存储']
+  if (pathname.startsWith('/knowledge')) return ['知识与内容', '知识库管理']
+  if (pathname.startsWith('/categories')) return ['知识与内容', '文档分类管理']
+  if (pathname.startsWith('/announce')) return ['知识与内容', '公告']
+  if (pathname.startsWith('/users')) return ['用户与权限', '用户管理']
+  if (pathname.startsWith('/roles')) return ['用户与权限', '角色与权限']
+  if (pathname.startsWith('/logs/screen')) return ['日志监控大屏']
+  if (pathname.startsWith('/audit')) return ['系统监测', '会话与调用']
+  if (pathname.startsWith('/agent-runs') || pathname.startsWith('/ops')) return ['系统监测', '智能助手']
+  if (pathname.startsWith('/bad-cases')) return ['系统监测', '坏例反馈']
+  if (pathname.startsWith('/automations')) return ['系统监测', '周期任务与节假日']
+  if (pathname.startsWith('/logs')) return ['系统监测', '系统日志']
+  return []
+}
 
 export function AdminShell({ children, user }: { children: ReactNode; user: UserInfo }) {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [profilePatch, setProfilePatch] = useState<Partial<UserInfo>>({})
+  const me = { ...user, ...profilePatch }
+
+  const menuItems = useMemo<SideMenuItem[]>(() => {
+    const items: SideMenuItem[] = []
+    if (can(user, 'admin.overview')) items.push({ key: 'overview', label: '总览', icon: LayoutDashboard, to: '/' })
+    // 监控大屏紧跟在总览下方，作为独立入口
+    if (can(user, 'admin.ops')) items.push({ key: 'logs-screen', label: '日志监控大屏', icon: Monitor, to: '/logs/screen' })
+
+    const platform: SideMenuItem[] = []
+    if (can(user, 'admin.settings')) platform.push({ key: 'settings', label: '模型与密钥', icon: KeyRound, to: '/settings' })
+    if (can(user, 'admin.vision')) platform.push({ key: 'vision', label: '视觉识别服务', icon: Camera, to: '/vision' })
+    if (can(user, 'admin.storage')) platform.push({ key: 'storage', label: '图片存储', icon: HardDrive, to: '/storage' })
+    if (platform.length) items.push({ key: 'platform', label: '平台配置', icon: SlidersHorizontal, children: platform })
+
+    const content: SideMenuItem[] = []
+    if (can(user, 'admin.knowledge')) content.push({ key: 'knowledge', label: '知识库管理', icon: BookOpen, to: '/knowledge' })
+    if (can(user, 'admin.settings')) content.push({ key: 'categories', label: '文档分类管理', icon: Tags, to: '/categories' })
+    if (can(user, 'admin.announce')) content.push({ key: 'announce', label: '公告', icon: Megaphone, to: '/announce' })
+    if (content.length) items.push({ key: 'content', label: '知识与内容', icon: LibraryBig, children: content })
+
+    const access: SideMenuItem[] = []
+    if (can(user, 'admin.users')) access.push({ key: 'users', label: '用户管理', icon: Users, to: '/users' })
+    if (can(user, 'admin.roles')) access.push({ key: 'roles', label: '角色与权限', icon: ShieldCheck, to: '/roles' })
+    if (access.length) items.push({ key: 'access', label: '用户与权限', icon: UserCog, children: access })
+
+    // 系统监测：会话、助手、坏例、任务与日志统一收在一个多级菜单下
+    const monitoring: SideMenuItem[] = []
+    if (can(user, 'admin.audit')) monitoring.push({ key: 'audit', label: '会话与调用', icon: MessagesSquare, to: '/audit' })
+    if (can(user, 'admin.ops')) {
+      monitoring.push({ key: 'agent-runs', label: '智能助手', icon: Bot, to: '/agent-runs' })
+      monitoring.push({ key: 'bad-cases', label: '坏例反馈', icon: AlertTriangle, to: '/bad-cases' })
+      monitoring.push({ key: 'automations', label: '周期任务与节假日', icon: CalendarClock, to: '/automations' })
+      monitoring.push({ key: 'logs', label: '系统日志', icon: ScrollText, to: '/logs' })
+    }
+    if (monitoring.length) items.push({ key: 'monitoring', label: '系统监测', icon: Activity, children: monitoring })
+
+    return items
+  }, [user])
+
+  async function logout() {
+    try { await api.logout() } catch { /* 吊销失败也清除本地登录态 */ }
+    clearToken()
+    navigate('/login')
+  }
+
   return (
     <div className="app-shell admin-shell">
       <aside className="sidebar admin-sidebar">
@@ -14,33 +89,34 @@ export function AdminShell({ children, user }: { children: ReactNode; user: User
           <span className="brand-mark"><Sparkles size={20} /></span>
           <div>
             DocCite 后台
-            <span>{user.username || user.email || user.phone || '加载中...'}</span>
+            <span>管理控制台</span>
           </div>
         </div>
-        <nav className="nav">
-          <div className="nav-label">治理控制台</div>
-          {can(user, 'admin.overview') && <NavLink to="/" end><LayoutDashboard size={16} />总览</NavLink>}
-          {can(user, 'admin.settings') && <NavLink to="/settings"><KeyRound size={16} />模型与密钥</NavLink>}
-          {can(user, 'admin.vision') && <NavLink to="/vision"><Camera size={16} />视觉识别服务</NavLink>}
-          {can(user, 'admin.storage') && <NavLink to="/storage"><HardDrive size={16} />图片存储</NavLink>}
-          {can(user, 'admin.knowledge') && <NavLink to="/knowledge"><BookOpen size={16} />知识库管理</NavLink>}
-          {can(user, 'admin.settings') && <NavLink to="/categories"><Tags size={16} />文档分类管理</NavLink>}
-          {can(user, 'admin.users') && <NavLink to="/users"><Users size={16} />用户管理</NavLink>}
-          {can(user, 'admin.roles') && <NavLink to="/roles"><ShieldCheck size={16} />角色与权限</NavLink>}
-          {can(user, 'admin.audit') && <NavLink to="/audit"><MessagesSquare size={16} />会话与调用</NavLink>}
-          {can(user, 'admin.ops') && <NavLink to="/ops"><Activity size={16} />智能助手 / 坏例 / 反馈</NavLink>}
-          {can(user, 'admin.ops') && <NavLink to="/automations"><CalendarClock size={16} />周期任务与节假日</NavLink>}
-          {can(user, 'admin.ops') && <NavLink to="/logs"><ScrollText size={16} />系统日志</NavLink>}
-          {can(user, 'admin.announce') && <NavLink to="/announce"><Megaphone size={16} />公告</NavLink>}
-          <div className="nav-label">快捷入口</div>
-          <a href={FRONT_UI_URL}><Undo2 size={16} />返回前台</a>
-        </nav>
+        <SideMenu items={menuItems} />
         <div className="sidebar-foot">
           <span className="model-chip admin-chip">管理控制台</span>
-          <Button onClick={async () => { try { await api.logout() } catch { /* 吊销失败也清除本地登录态 */ } clearToken(); navigate('/login') }}><LogOut size={16} />退出</Button>
         </div>
       </aside>
-      <main className="main admin-main">{children}</main>
+      <div className="shell-body">
+        <TopBar
+          user={me}
+          portal="back"
+          crumbs={backCrumbs(pathname)}
+          onProfile={() => setProfileOpen(true)}
+          onLogout={() => void logout()}
+          onSwitchPortal={(target) => {
+            if (target === 'front') void redirectToPortal(FRONT_UI_URL).catch(() => undefined)
+          }}
+        />
+        <main className="main admin-main">{children}</main>
+      </div>
+      {profileOpen && (
+        <ProfileModal
+          user={me}
+          onClose={() => setProfileOpen(false)}
+          onSaved={(patch) => setProfilePatch((prev) => ({ ...prev, ...patch }))}
+        />
+      )}
     </div>
   )
 }

@@ -1,8 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Input, Segmented, message } from 'antd'
-import { Bot, Check, Home, Shield, Sparkles } from 'lucide-react'
-import { api, canAdmin, clearToken, setTokens } from '@shared/api'
+import { Bot, Check, Shield, Sparkles } from 'lucide-react'
+import { api, canAdmin, clearToken, setTokens, type UserInfo } from '@shared/api'
+import { consumeSsoTicket, redirectToPortal } from '@shared/sso'
+import RoleSelectForm, { type PortalRole } from '@shared/components/RoleSelectForm'
 import { BACK_UI_URL } from '@/utils/env'
 
 export type LoginMode = 'sms' | 'password' | 'register'
@@ -16,9 +18,8 @@ export function maskPhone(phone?: string | null) {
 
 export function AuthPage() {
   const navigate = useNavigate()
-  const [portal, setPortal] = useState<'user' | 'admin'>('user')
   const [mode, setMode] = useState<LoginMode>('sms')
-  const [allowRegistration, setAllowRegistration] = useState(false)
+  const [allowRegistration, setAllowRegistration] = useState(true)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -30,10 +31,29 @@ export function AuthPage() {
   const [sending, setSending] = useState(false)
   const [countdown, setCountdown] = useState(0)
   const [devHint, setDevHint] = useState('')
+  // 登录成功后若账号具备后台权限，就地把登录表单切换为角色选择表单
+  const [pending, setPending] = useState<UserInfo | null>(null)
+  const [entering, setEntering] = useState(false)
+  const [roleError, setRoleError] = useState('')
+  const ssoHandled = useRef(false)
 
   useEffect(() => {
     api.meta().then((meta) => setAllowRegistration(Boolean(meta.allow_registration))).catch(() => undefined)
   }, [])
+
+  // 后台选择「用户」带票据跳过来：换取前台登录态并直接进入工作台
+  useEffect(() => {
+    if (ssoHandled.current) return
+    ssoHandled.current = true
+    consumeSsoTicket()
+      .then((pair) => {
+        if (pair) navigate('/home', { replace: true })
+      })
+      .catch(() => {
+        clearToken()
+        setError('登录状态交接失败，请重新登录')
+      })
+  }, [navigate])
 
   useEffect(() => {
     if (countdown <= 0) return undefined
@@ -41,24 +61,7 @@ export function AuthPage() {
     return () => window.clearInterval(timer)
   }, [countdown])
 
-  function switchPortal(next: 'user' | 'admin') {
-    setPortal(next)
-    setError('')
-    setCode('')
-    setDevHint('')
-    if (next === 'admin') {
-      setMode('password')
-      setIdentifier('admin@example.com')
-      setPassword('admin1234')
-    } else {
-      setMode('sms')
-      setIdentifier('')
-      setPassword('')
-    }
-  }
-
   function fillDemo(kind: 'demo' | 'editor' | 'admin') {
-    setPortal(kind === 'admin' ? 'admin' : 'user')
     setMode('password')
     setError('')
     setIdentifier(kind === 'demo' ? 'demo@example.com' : kind === 'editor' ? 'editor@example.com' : 'admin@example.com')
@@ -109,17 +112,16 @@ export function AuthPage() {
             : await api.login(identifier.trim(), password)
       setTokens(result.access_token, result.refresh_token)
       const me = await api.me()
-      if (portal === 'admin' && !canAdmin(me)) {
-        clearToken()
-        throw new Error('这个账号没有后台权限')
-      }
-      if (portal === 'admin') {
-        message.success('管理员登录成功，正在进入后台...')
-        window.location.assign(BACK_UI_URL)
+      const welcome = mode === 'register' ? '注册成功，已自动登录' : '登录成功'
+      // 登录成功后再判断角色：普通账号直接进前台；管理员在登录表单位置选择进入身份
+      if (canAdmin(me)) {
+        message.success('登录成功，请选择进入身份')
+        setRoleError('')
+        setPending(me)
         return
       }
-      message.success(mode === 'register' ? '注册成功，已自动登录' : '登录成功')
-      navigate('/home')
+      message.success(welcome)
+      navigate('/home', { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败')
     } finally {
@@ -127,11 +129,36 @@ export function AuthPage() {
     }
   }
 
+  async function onRoleSubmit(role: PortalRole) {
+    setRoleError('')
+    if (role === 'front') {
+      navigate('/home', { replace: true })
+      return
+    }
+    setEntering(true)
+    try {
+      message.success('正在进入管理后台...')
+      await redirectToPortal(BACK_UI_URL)
+    } catch (err) {
+      setEntering(false)
+      setRoleError(err instanceof Error ? err.message : '切换失败，请稍后重试')
+    }
+  }
+
+  function backToLogin() {
+    clearToken()
+    setPending(null)
+    setPassword('')
+    setError('')
+    setRoleError('')
+    setEntering(false)
+  }
+
   const isCodeMode = mode === 'sms' || mode === 'register'
   const primaryText = loading
     ? '处理中...'
     : mode === 'register'
-      ? '注册并进入'
+      ? '注册并登录'
       : mode === 'sms'
         ? '验证码登录'
         : '登录'
@@ -159,29 +186,24 @@ export function AuthPage() {
           <div className="auth-showcase-foot">DocCite · 员工工作台 &amp; 管理控制台</div>
         </section>
         <section className="auth-form-side">
-          <form className="panel auth-card stack" onSubmit={onSubmit}>
-            <div>
-              <p className="eyebrow">Welcome back</p>
-              <h1 className="auth-heading">{portal === 'admin' ? '管理控制台登录' : mode === 'register' ? '注册新账号' : '登录工作台'}</h1>
-              <p className="auth-sub">
-                {portal === 'admin'
-                  ? '管理员请使用邮箱账号与密码登录。'
-                  : mode === 'register'
-                    ? '使用手机号验证码注册，设置用户名与登录密码。'
-                    : '手机号验证码登录，或使用邮箱 / 手机号 / 用户名 + 密码登录。'}
-              </p>
-            </div>
-            <Segmented
-              block
-              className="auth-portal-tabs"
-              value={portal}
-              onChange={(value) => switchPortal(value as 'user' | 'admin')}
-              options={[
-                { value: 'user', label: <span className="auth-portal-option"><Home size={15} />前台登录</span> },
-                { value: 'admin', label: <span className="auth-portal-option"><Shield size={15} />后台登录</span> },
-              ]}
+          {pending ? (
+            <RoleSelectForm
+              user={pending}
+              defaultRole="front"
+              loading={entering}
+              error={roleError}
+              onSubmit={(role) => void onRoleSubmit(role)}
+              onBack={backToLogin}
             />
-            {portal === 'user' && (
+          ) : (
+            <form className="panel auth-card stack" onSubmit={onSubmit}>
+              <div>
+                <p className="eyebrow">Welcome back</p>
+                <h1 className="auth-heading">{mode === 'register' ? '注册新账号' : '登录工作台'}</h1>
+                {mode === 'register' && (
+                  <p className="auth-sub">手机号验证码注册（默认体验人员角色），设置用户名与登录密码。</p>
+                )}
+              </div>
               <Segmented
                 block
                 value={mode === 'register' ? 'password' : mode}
@@ -194,80 +216,80 @@ export function AuthPage() {
                   { value: 'password', label: '密码登录' },
                 ]}
               />
-            )}
-            {isCodeMode && (
-              <>
-                <Input
-                  value={phone}
-                  maxLength={11}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
-                  placeholder="手机号"
-                  autoComplete="tel"
-                />
-                <div className="row" style={{ gap: 8 }}>
+              {isCodeMode && (
+                <>
                   <Input
-                    value={code}
-                    maxLength={6}
-                    onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="短信验证码"
-                    autoComplete="one-time-code"
-                    style={{ flex: 1 }}
+                    value={phone}
+                    maxLength={11}
+                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
+                    placeholder="手机号"
+                    autoComplete="tel"
                   />
-                  <Button
-                    disabled={sending || countdown > 0}
-                    onClick={() => void sendCode(mode === 'register' ? 'register' : 'login')}
-                    style={{ minWidth: 118 }}
-                  >
-                    {sending ? '发送中...' : countdown > 0 ? `${countdown}s 后重发` : '获取验证码'}
-                  </Button>
-                </div>
-                {devHint && <span className="muted">{devHint}</span>}
-              </>
-            )}
-            {mode === 'register' && (
-              <>
-                <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名（2-30 位，登录后展示）" maxLength={30} />
-                <Input.Password value={password} onChange={(e) => setPassword(e.target.value)} placeholder="设置登录密码（至少 6 位）" autoComplete="new-password" />
-              </>
-            )}
-            {mode === 'password' && (
-              <>
-                <Input
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={portal === 'admin' ? '管理员邮箱' : '邮箱 / 手机号 / 用户名'}
-                  autoComplete="username"
-                />
-                <Input.Password value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码" autoComplete="current-password" />
-              </>
-            )}
-            {error && <div className="auth-error">{error}</div>}
-            <Button type="primary" htmlType="submit" className="auth-primary" disabled={loading} loading={loading}>
-              {!loading && <Sparkles size={16} />}{primaryText}
-            </Button>
-            {portal === 'user' && allowRegistration && (
-              <Button
-                onClick={() => {
-                  setError('')
-                  setCode('')
-                  setMode(mode === 'register' ? 'sms' : 'register')
-                }}
-              >
-                {mode === 'register' ? '已有账号，去登录' : '没有账号，用手机号注册'}
+                  <div className="row" style={{ gap: 8 }}>
+                    <Input
+                      value={code}
+                      maxLength={6}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                      placeholder="短信验证码"
+                      autoComplete="one-time-code"
+                      style={{ flex: 1 }}
+                    />
+                    <Button
+                      disabled={sending || countdown > 0}
+                      onClick={() => void sendCode(mode === 'register' ? 'register' : 'login')}
+                      style={{ minWidth: 118 }}
+                    >
+                      {sending ? '发送中...' : countdown > 0 ? `${countdown}s 后重发` : '获取验证码'}
+                    </Button>
+                  </div>
+                  {devHint && <span className="muted">{devHint}</span>}
+                </>
+              )}
+              {mode === 'register' && (
+                <>
+                  <Input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名（2-30 位，登录后展示）" maxLength={30} />
+                  <Input.Password value={password} onChange={(e) => setPassword(e.target.value)} placeholder="设置登录密码（至少 6 位）" autoComplete="new-password" />
+                </>
+              )}
+              {mode === 'password' && (
+                <>
+                  <Input
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="邮箱 / 手机号 / 用户名"
+                    autoComplete="username"
+                  />
+                  <Input.Password value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码" autoComplete="current-password" />
+                </>
+              )}
+              {error && <div className="auth-error">{error}</div>}
+              <Button type="primary" htmlType="submit" className="auth-primary" disabled={loading} loading={loading}>
+                {!loading && <Sparkles size={16} />}{primaryText}
               </Button>
-            )}
-            {portal === 'user' && !allowRegistration && (
-              <span className="muted">自助注册已关闭，账号由管理员统一开通</span>
-            )}
-            <div className="auth-demo">
-              <span className="auth-demo-label">演示账号 · 点击填入（密码登录）</span>
-              <div className="auth-demo-accounts">
-                <button type="button" onClick={() => fillDemo('demo')}>demo 员工</button>
-                <button type="button" onClick={() => fillDemo('editor')}>editor 编辑</button>
-                <button type="button" onClick={() => fillDemo('admin')}>admin 管理员</button>
+              {allowRegistration ? (
+                <Button
+                  onClick={() => {
+                    setError('')
+                    setCode('')
+                    setDevHint('')
+                    setMode(mode === 'register' ? 'sms' : 'register')
+                  }}
+                >
+                  {mode === 'register' ? '已有账号，去登录' : '没有账号，用手机号注册'}
+                </Button>
+              ) : (
+                <span className="muted">自助注册已关闭，账号由管理员统一开通</span>
+              )}
+              <div className="auth-demo">
+                <span className="auth-demo-label">演示账号 · 点击填入（密码登录）</span>
+                <div className="auth-demo-accounts">
+                  <button type="button" onClick={() => fillDemo('demo')}>demo 员工</button>
+                  <button type="button" onClick={() => fillDemo('editor')}>editor 编辑</button>
+                  <button type="button" onClick={() => fillDemo('admin')}>admin 管理员</button>
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
+          )}
         </section>
       </div>
     </div>

@@ -26,7 +26,6 @@ from app.core.logging import setup_logging
 from app.services.reminders import reminder_worker
 from app.services.runtime import get_runtime, sync_runtime_if_changed
 from app.services.system_logs import (
-    build_error_detail,
     describe_exception,
     describe_http_error,
     record_system_log,
@@ -249,13 +248,13 @@ async def handle_http_exception(request: Request, exc: StarletteHTTPException) -
 
 @app.exception_handler(Exception)
 async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
-    """未预期异常：响应给出可读原因、出错位置与处理建议；完整堆栈写入日志文件与系统日志表。"""
+    """未预期异常：响应只回一句话结论（如「数据格式校验失败」）；出错位置、建议与完整堆栈写入日志文件与系统日志表。"""
     rid = _request_id(request)
     info = describe_exception(exc)
     request.state.log_info = {**info, "summary": info["summary"]}
     logger.exception("未处理异常 [%s] %s %s", rid, request.method, request.url.path)
     expose = os.environ.get("DOCCITE_EXPOSE_TRACEBACK") == "1"
-    message = info["detail"] if expose else build_error_detail(info, rid)
+    message = info["detail"] if expose else info["summary"]
     return JSONResponse(
         status_code=500,
         content={"detail": message, "request_id": rid, "error_type": type(exc).__name__},

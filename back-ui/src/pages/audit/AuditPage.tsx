@@ -3,8 +3,8 @@ import { Button, Input, Modal, Segmented } from 'antd'
 import { MessagesSquare } from 'lucide-react'
 import { SearchSelect } from '@shared/components/SearchSelect'
 import { EmptyRow, PageHead, Toast } from '@/components/Parts'
-import { api, type AdminConversation, type AdminUsage, type AgentActionItem, type AgentActionQuery, type AgentActionResult, type AgentRun } from '@shared/api'
-import { KIND_LABEL, ACTION_STATUS_LABEL, ACTION_CATEGORY_LABEL, ACTION_RISK_LABEL, ACTION_DAYS } from '@/utils/labels'
+import { api, type AdminConversation, type AdminConversationHistory, type AdminUsage, type AgentActionItem, type AgentActionQuery, type AgentActionResult, type AgentRun } from '@shared/api'
+import { KIND_LABEL, ACTION_STATUS_LABEL, ACTION_CATEGORY_LABEL, ACTION_RISK_LABEL, ACTION_DAYS, AGENT_RUN_STATUS_LABEL } from '@/utils/labels'
 import { formatTime } from '@/utils/format'
 
 export function AuditPage() {
@@ -25,6 +25,8 @@ export function AuditPage() {
   const [actionQuery, setActionQuery] = useState<AgentActionQuery>({ limit: 50, offset: 0 })
   const [actionDetail, setActionDetail] = useState<AgentActionItem | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
+  const [convDetail, setConvDetail] = useState<AdminConversationHistory | null>(null)
+  const [convLoading, setConvLoading] = useState(false)
   const [toast, setToast] = useState('')
   const [tone, setTone] = useState<'ok' | 'danger'>('ok')
 
@@ -77,6 +79,21 @@ export function AuditPage() {
   })
   const selectedRun = runs.find((item) => item.id === runId) || null
   const replaySteps = selectedRun ? [...selectedRun.steps].sort((a, b) => a.step_index - b.step_index || a.id - b.id) : []
+
+  async function openConversation(item: AdminConversation) {
+    setConvLoading(true)
+    setConvDetail({ id: item.id, title: item.title, email: item.email, user_id: 0, created_at: item.created_at, messages: [] })
+    try {
+      setConvDetail(await api.adminConversationMessages(item.id))
+    } catch (err) {
+      setConvDetail(null)
+      notify(err instanceof Error ? err.message : '会话历史加载失败', 'danger')
+    } finally {
+      setConvLoading(false)
+    }
+  }
+
+  const roleName: Record<string, string> = { user: '用户', assistant: '助手', system: '系统' }
 
   return (
     <div className="admin-page">
@@ -179,15 +196,16 @@ export function AuditPage() {
         {tab === 'conversations' ? (
           <div className="admin-table-wrap">
             <table className="admin-table">
-              <thead><tr><th>ID</th><th>用户</th><th>标题</th><th>创建时间</th></tr></thead>
+              <thead><tr><th>ID</th><th>用户</th><th>标题</th><th>创建时间</th><th>操作</th></tr></thead>
               <tbody>
-                {visibleConversations.length === 0 && <EmptyRow cols={4} text="没有匹配的会话" />}
+                {visibleConversations.length === 0 && <EmptyRow cols={5} text="没有匹配的会话" />}
                 {visibleConversations.map((item) => (
-                  <tr key={item.id}>
+                  <tr key={item.id} className="admin-row-click" onClick={() => void openConversation(item)}>
                     <td>{item.id}</td>
                     <td>{item.email}</td>
                     <td>{item.title}</td>
                     <td>{formatTime(item.created_at)}</td>
+                    <td><Button size="small" onClick={(event) => { event.stopPropagation(); void openConversation(item) }}>查看对话</Button></td>
                   </tr>
                 ))}
               </tbody>
@@ -234,8 +252,8 @@ export function AuditPage() {
               placeholder="选择一次助手任务进行回放..."
               options={runs.map((item) => ({
                 value: item.id,
-                label: `#${item.id} [${item.status}] ${(item.goal || '').slice(0, 46)}`,
-                text: `#${item.id} ${item.status} ${item.goal || ''}`,
+                label: `#${item.id} [${AGENT_RUN_STATUS_LABEL[item.status] || item.status}] ${(item.goal || '').slice(0, 46)}`,
+                text: `#${item.id} ${AGENT_RUN_STATUS_LABEL[item.status] || item.status} ${item.goal || ''}`,
               }))}
               onChange={(value) => {
                 const next = Number(value) || null
@@ -311,8 +329,43 @@ export function AuditPage() {
             </div>
           )}
         </Modal>
+        <Modal
+          open={!!convDetail}
+          title={convDetail ? `会话 #${convDetail.id} · ${convDetail.title}` : '会话历史'}
+          footer={null}
+          onCancel={() => setConvDetail(null)}
+          width={720}
+        >
+          {convDetail && (
+            <div className="stack">
+              <p className="muted">
+                {convDetail.email || '未知用户'} · {formatTime(convDetail.created_at)} · 共 {convDetail.messages.length} 条消息
+              </p>
+              {convLoading ? (
+                <p className="muted">正在加载对话历史…</p>
+              ) : convDetail.messages.length === 0 ? (
+                <p className="muted">这次会话还没有消息记录。</p>
+              ) : (
+                <div className="conv-history">
+                  {convDetail.messages.map((msg) => (
+                    <div key={msg.id} className={`conv-msg ${msg.role}`}>
+                      <div className="conv-msg-head">
+                        <span className={`status-pill ${msg.role === 'user' ? 'ok' : ''}`}>{roleName[msg.role] || msg.role}</span>
+                        <span className="muted">{formatTime(msg.created_at)}</span>
+                        {(msg.prompt_tokens > 0 || msg.completion_tokens > 0) && (
+                          <span className="muted">tokens {msg.prompt_tokens} / {msg.completion_tokens}</span>
+                        )}
+                      </div>
+                      <div className="conv-msg-body">{msg.content}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </Modal>
         <p className="muted">
-          {tab === 'conversations' ? `共 ${visibleConversations.length} 条会话` : tab === 'usage' ? `共 ${visibleUsage.length} 条调用` : tab === 'runs' ? `共 ${runs.length} 条助手任务` : `共 ${actionTotal} 条助手操作记录（全部用户）`}
+          {tab === 'conversations' ? `共 ${visibleConversations.length} 条会话（点击任意一行查看对话历史）` : tab === 'usage' ? `共 ${visibleUsage.length} 条调用` : tab === 'runs' ? `共 ${runs.length} 条助手任务` : `共 ${actionTotal} 条助手操作记录（全部用户）`}
         </p>
       </section>
     </div>

@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     secret_key: str = ""
     require_secret_key: bool = False
     access_token_expire_minutes: int = 30
-    allow_registration: bool = False
+    allow_registration: bool = True
     database_url: str = ""
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
 

@@ -33,6 +33,8 @@ function describeErrorBody(status: number, body: string): string {
       detail = body.trim().slice(0, 500)
     }
   }
+  // 5xx 只展示后端给出的一句话结论（出错位置、建议与堆栈留在服务端日志里）
+  if (status >= 500) return detail || '服务暂时不可用，请稍后重试'
   const suffix = `（HTTP ${status}${requestId ? `，编号 ${requestId}` : ''}）`
   return detail ? `${detail}${suffix}` : `服务器返回异常状态${suffix}`
 }
@@ -177,12 +179,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ old_password: oldPassword, new_password: newPassword, sms_code: smsCode }),
     }),
-  updateProfile: (payload: { username: string }) =>
-    request<{ ok: boolean; username: string }>('/api/auth/profile', {
+  updateProfile: (payload: { username: string; email?: string }) =>
+    request<{ ok: boolean; username: string; email?: string | null }>('/api/auth/profile', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   me: () => request<UserInfo>('/api/auth/me'),
+  createSsoTicket: () => request<{ code: string; expires_in: number }>('/api/auth/sso/ticket', { method: 'POST' }),
+  exchangeSsoTicket: (code: string) =>
+    request<TokenPair>('/api/auth/sso/exchange', { method: 'POST', body: JSON.stringify({ code }) }),
   announcements: () => request<Announcement[]>('/api/announcements'),
   conversations: () => request<Conversation[]>('/api/conversations'),
   renameConversation: (id: number, title: string) =>
@@ -218,6 +223,7 @@ export const api = {
       body: JSON.stringify({ url, category }),
     }),
   chunks: (id: number) => request<ChunkItem[]>(`/api/knowledge/documents/${id}/chunks`),
+  documentContent: (id: number) => request<DocumentContent>(`/api/knowledge/documents/${id}/content`),
   deleteDocument: (id: number) => request<{ ok: boolean }>(`/api/knowledge/documents/${id}`, { method: 'DELETE' }),
   ask: (question: string, document_id?: number, model?: string, retrieval_mode: 'hybrid' | 'semantic' | 'keyword' = 'hybrid') =>
     request<RagAnswer>('/api/knowledge/ask', {
@@ -249,6 +255,8 @@ export const api = {
   badCases: () => request<BadCase[]>('/api/knowledge/bad-cases'),
   addBadCase: (payload: { kind: string; question: string; note: string }) =>
     request<BadCase>('/api/knowledge/bad-cases', { method: 'POST', body: JSON.stringify(payload) }),
+  agentRuns: () => request<AgentRun[]>('/api/agent/runs'),
+  agentRun: (id: number) => request<AgentRun>(`/api/agent/runs/${id}`),
   startAgent: (goal: string, parent_id?: number) =>
     request<AgentRun>('/api/agent/runs', { method: 'POST', body: JSON.stringify({ goal, parent_id }) }),
   approve: (id: number, approved: boolean, second_confirm = '') =>
@@ -300,9 +308,9 @@ export const api = {
   saveStorageConfig: (payload: Record<string, string | boolean>) =>
     request<Record<string, string | boolean>>('/api/admin/storage/config', { method: 'PUT', body: JSON.stringify(payload) }),
   adminUsers: () => request<UserInfo[]>('/api/admin/users'),
-  createUser: (email: string, password: string) =>
-    request<UserInfo>('/api/admin/users', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  updateUser: (id: number, payload: { role?: string; status?: string }) =>
+  createUser: (email: string, password: string, extra?: { username?: string; roles?: string[] }) =>
+    request<UserInfo>('/api/admin/users', { method: 'POST', body: JSON.stringify({ email, password, ...(extra || {}) }) }),
+  updateUser: (id: number, payload: { role?: string; roles?: string[]; status?: string; username?: string; email?: string; phone?: string; password?: string }) =>
     request<UserInfo>(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   adminDocuments: () => request<DocumentItem[]>('/api/admin/documents'),
   adminUpload: (file: File, category = '共享资料') =>
@@ -311,6 +319,8 @@ export const api = {
   reindex: (id: number) => request<DocumentItem>(`/api/admin/documents/${id}/reindex`, { method: 'POST' }),
   adminDeleteDocument: (id: number) => request<{ ok: boolean }>(`/api/admin/documents/${id}`, { method: 'DELETE' }),
   adminConversations: () => request<AdminConversation[]>('/api/admin/conversations'),
+  adminConversationMessages: (id: number) =>
+    request<AdminConversationHistory>(`/api/admin/conversations/${id}/messages`),
   adminUsage: () => request<AdminUsage[]>('/api/admin/usage'),
   adminAgentRuns: () => request<AgentRun[]>('/api/admin/agent-runs'),
   adminAgentActions: (query: AgentActionQuery = {}) => {
@@ -376,13 +386,13 @@ export const api = {
 
 export function can(user: UserInfo | null | undefined, code: string) {
   if (!user) return false
-  if (user.role === 'admin') return true
+  if (user.role === 'admin' || (user.roles || []).includes('admin')) return true
   return (user.permissions || []).includes(code)
 }
 
 export function canAdmin(user: UserInfo | null | undefined) {
   if (!user) return false
-  if (user.role === 'admin') return true
+  if (user.role === 'admin' || (user.roles || []).includes('admin')) return true
   return (user.permissions || []).some((item) => item.startsWith('admin.'))
 }
 
@@ -540,7 +550,7 @@ export type StorageTestResult = {
   oss: { ok: boolean; error?: string; bucket?: string; endpoint?: string; latency_ms?: number }
 }
 
-export type UserInfo = { id: number; email: string | null; username?: string | null; phone?: string | null; role: string; status: string; permissions?: string[] }
+export type UserInfo = { id: number; email: string | null; username?: string | null; phone?: string | null; role: string; roles?: string[]; status: string; permissions?: string[] }
 export type RoleItem = { id: number; code: string; name: string; description: string; builtin: boolean; permissions: string[] }
 export type PermissionItem = { id: number; code: string; name: string; group_name: string }
 export type Conversation = { id: number; title: string; created_at: string }
@@ -595,6 +605,15 @@ export type TaskTemplateItem = { id: number; title: string; goal: string; create
 export type MemoryItem = { id: number; content: string; created_at: string }
 export type EvalCaseItem = { id: number; type: string; question: string; expect_any: string[]; source: string; created_at: string }
 export type ChunkItem = { id: number; chunk_index: number; content: string; filename?: string }
+export type DocumentContent = {
+  id: number
+  filename: string
+  category: string
+  content_type: string
+  char_count: number
+  version: number
+  content: string
+}
 export type RagAnswer = {
   answer: string
   refused: boolean
@@ -608,6 +627,7 @@ export type AgentRun = {
   status: string
   result: string
   parent_id?: number | null
+  created_at?: string
   steps: { id: number; step_index: number; kind: string; payload: Record<string, unknown> }[]
 }
 export type TodoItem = {
@@ -787,6 +807,23 @@ export type AdminSettings = {
   config_version: number
 }
 export type AdminConversation = { id: number; title: string; email: string; created_at: string }
+export type AdminConversationMessage = {
+  id: number
+  role: string
+  content: string
+  created_at: string
+  prompt_tokens: number
+  completion_tokens: number
+  cost: number
+}
+export type AdminConversationHistory = {
+  id: number
+  title: string
+  email: string
+  user_id: number
+  created_at: string
+  messages: AdminConversationMessage[]
+}
 export type AdminUsage = {
   id: number
   email: string

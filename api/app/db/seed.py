@@ -60,6 +60,11 @@ async def seed_user_handbook(db: AsyncSession, user_id: int) -> None:
 
 
 async def _ensure_user(db: AsyncSession, email: str, password: str, role: str) -> User:
+    from sqlalchemy import func
+
+    from app.models import UserRole
+    from app.services.rbac import ensure_user_role
+
     username = email.split("@", 1)[0]
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
@@ -67,10 +72,15 @@ async def _ensure_user(db: AsyncSession, email: str, password: str, role: str) -
         user = User(email=email, username=username, password_hash=hash_password(password), role=role, status="active")
         db.add(user)
         await db.flush()
+        await ensure_user_role(db, user, role)
         if role == "user":
             await seed_user_handbook(db, user.id)
     else:
-        user.role = role
+        # 已有角色配置（可能是后台多角色调整）时不覆盖，仅在没有任何角色关联时按种子补齐
+        linked = await db.scalar(select(func.count(UserRole.id)).where(UserRole.user_id == user.id))
+        if not linked:
+            user.role = role
+            await ensure_user_role(db, user, role)
         if not user.username:
             user.username = username
         if not user.status:

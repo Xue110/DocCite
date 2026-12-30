@@ -35,7 +35,7 @@ class RuntimeConfig:
     agent_max_steps: int
     system_prompt: str
     site_name: str
-    allow_registration: bool = False
+    allow_registration: bool = True
     llm_cheap_model: str = ""
     llm_cheap_input_price_per_million: float = 1.0
     llm_cheap_output_price_per_million: float = 2.0

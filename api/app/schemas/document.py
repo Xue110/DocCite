@@ -86,6 +86,18 @@ class DocumentVersionContent(BaseModel):
     content: str
     note: str = ""
 
+
+class DocumentContent(BaseModel):
+    """文档完整正文（预览完整文档用）。"""
+
+    id: int
+    filename: str
+    category: str = "未分类"
+    content_type: str = "text/plain"
+    char_count: int = 0
+    version: int = 1
+    content: str = ""
+
 class UrlIngestRequest(BaseModel):
     url: str = Field(min_length=4, max_length=2000)
     category: str = Field(default="网页资料", max_length=80)

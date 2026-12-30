@@ -1,11 +1,13 @@
-from datetime import timedelta
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.models import SmsCode, User
+from app.models import AuthTicket, SmsCode, User
 from app.schemas import (
     ChangePasswordIn,
     LogoutIn,
@@ -13,6 +15,7 @@ from app.schemas import (
     PhoneRegisterIn,
     RefreshIn,
     SmsSendIn,
+    SsoExchangeIn,
     TokenOut,
     UserCreate,
     UserOut,
@@ -40,7 +43,7 @@ from app.services.rate_limit import (
     clear_login_failures,
     record_failed_login,
 )
-from app.services.rbac import list_user_permissions
+from app.services.rbac import ensure_user_role, get_user_role_codes, list_user_permissions
 from app.services.runtime import get_runtime
 
 logger = logging.getLogger("doccite.auth")
@@ -57,13 +60,14 @@ def _user_agent(request: Request) -> str:
     return (request.headers.get("user-agent") or "")[:120]
 
 
-def _to_user_out(user: User, permissions: list[str]) -> UserOut:
+def _to_user_out(user: User, permissions: list[str], roles: list[str]) -> UserOut:
     return UserOut(
         id=user.id,
         email=user.email,
         username=user.username,
         phone=user.phone,
         role=user.role,
+        roles=roles,
         status=user.status,
         permissions=permissions,
     )
@@ -96,6 +100,7 @@ async def register(
     user = User(email=email, password_hash=hash_password(payload.password), role="user", status="active")
     db.add(user)
     await db.flush()
+    await ensure_user_role(db, user, "user")
     await seed_user_handbook(db, user.id)
     pair = await issue_token_pair(db, user.id, _user_agent(request))
     return TokenOut(**pair)
@@ -183,6 +188,7 @@ async def register_with_phone(
     )
     db.add(user)
     await db.flush()
+    await ensure_user_role(db, user, "user")
     await seed_user_handbook(db, user.id)
     pair = await issue_token_pair(db, user.id, _user_agent(request))
     logger.info("新用户通过手机号注册：id=%s phone=%s username=%s", user.id, phone, username)
@@ -313,20 +319,108 @@ async def update_profile(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """修改用户名（2-30 位字母/数字/下划线/中文）。"""
-    raw = str(payload.get("username") or "").strip()
+    """修改个人信息：用户名（2-30 位字母/数字/下划线/中文）与邮箱（可留空）。"""
     import re
 
+    raw = str(payload.get("username") if payload.get("username") is not None else (user.username or "")).strip()
     if not re.match(r"^[\w\u4e00-\u9fa5.-]{2,30}$", raw):
         raise HTTPException(status_code=400, detail="用户名需为 2-30 位中英文、数字、下划线或短横线")
     existing = await get_user_by_username(db, raw)
     if existing is not None and existing.id != user.id:
         raise HTTPException(status_code=409, detail="这个用户名已被使用")
+
+    email_value: str | None = user.email
+    if "email" in payload:
+        email_raw = str(payload.get("email") or "").strip().lower()
+        if email_raw:
+            if len(email_raw) > 254 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email_raw):
+                raise HTTPException(status_code=400, detail="请输入正确的邮箱地址")
+            other = await get_user_by_email(db, email_raw)
+            if other is not None and other.id != user.id:
+                raise HTTPException(status_code=409, detail="这个邮箱已被其他账号使用")
+            email_value = email_raw
+        else:
+            email_value = None
+
     user.username = raw
+    user.email = email_value
     await db.commit()
-    return {"ok": True, "username": raw}
+    return {"ok": True, "username": raw, "email": email_value}
+
+
+SSO_TICKET_TTL_SECONDS = 60
+
+
+def _hash_ticket(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _as_utc(value: datetime) -> datetime:
+    """数据库取出的时间可能不带时区（MySQL / PostgreSQL 行为不同），统一按 UTC 处理。"""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+@router.post("/sso/ticket")
+async def create_sso_ticket(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """签发一次性跨端登录票据：前台与后台是不同域名，切换角色时用票据交接登录态。"""
+    ip = _client_ip(request)
+    if not check_rate_limit("sso-ticket", str(user.id), 20, 60):
+        raise HTTPException(status_code=429, detail="切换身份过于频繁，请稍后再试")
+    raw = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    # 顺手清理过期超过一天的旧票据，避免表无限增长
+    stale = select(AuthTicket).where(AuthTicket.expires_at < now - timedelta(days=1))
+    for item in (await db.execute(stale)).scalars().all():
+        await db.delete(item)
+    db.add(
+        AuthTicket(
+            user_id=user.id,
+            ticket_hash=_hash_ticket(raw),
+            client_ip=ip,
+            expires_at=now + timedelta(seconds=SSO_TICKET_TTL_SECONDS),
+        )
+    )
+    await db.commit()
+    return {"code": raw, "expires_in": SSO_TICKET_TTL_SECONDS}
+
+
+@router.post("/sso/exchange", response_model=TokenOut)
+async def exchange_sso_ticket(
+    payload: SsoExchangeIn,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> TokenOut:
+    """用一次性票据换取登录态：票据 60 秒内有效、只能使用一次。"""
+    ip = _client_ip(request)
+    if not check_rate_limit("sso-exchange", ip, 30, 60):
+        raise HTTPException(status_code=429, detail="登录态交接过于频繁，请稍后再试")
+    ticket = (
+        await db.execute(
+            select(AuthTicket).where(
+                AuthTicket.ticket_hash == _hash_ticket(payload.code.strip()),
+                AuthTicket.used.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if ticket is None:
+        raise HTTPException(status_code=400, detail="切换票据无效或已使用，请重新登录后再切换")
+    if _as_utc(ticket.expires_at) < datetime.now(timezone.utc):
+        ticket.used = True
+        await db.commit()
+        raise HTTPException(status_code=400, detail="切换票据已过期，请重新登录后再切换")
+    user = await db.get(User, ticket.user_id)
+    if user is None or user.status != "active":
+        raise HTTPException(status_code=403, detail="账号不存在或已停用")
+    ticket.used = True
+    await db.commit()
+    pair = await issue_token_pair(db, user.id, _user_agent(request))
+    return TokenOut(**pair)
 
 
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> UserOut:
-    return _to_user_out(user, await list_user_permissions(db, user))
+    return _to_user_out(user, await list_user_permissions(db, user), await get_user_role_codes(db, user))

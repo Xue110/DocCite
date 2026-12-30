@@ -98,19 +98,52 @@ def test_unexpected_error_returns_readable_reason_and_request_id():
         "state": {"request_id": "abc123def456"},
     }
     request = Request(scope)
-    response = asyncio.run(
-        handle_unexpected_error(request, TypeError("got multiple values for keyword argument 'owner_email'"))
-    )
+    try:
+        raise TypeError("got multiple values for keyword argument 'owner_email'")
+    except TypeError as exc:
+        response = asyncio.run(handle_unexpected_error(request, exc))
     body = json.loads(response.body)
     assert response.status_code == 500
     assert response.headers["X-Request-ID"] == "abc123def456"
     assert body["request_id"] == "abc123def456"
-    # 错误信息要说清是什么问题、在哪出错、怎么处理，并带排查编号；但不下发完整堆栈
-    assert "服务端处理数据类型不匹配" in body["detail"]
-    assert "TypeError" in body["detail"]
-    assert "got multiple values for keyword argument 'owner_email'" in body["detail"]
-    assert "出错位置" in body["detail"]
-    assert "建议" in body["detail"]
-    assert "abc123def456" in body["detail"]
+    # 响应只给一句话结论（如「服务端处理数据类型不匹配」），明细、位置与建议留在服务端日志
+    assert body["detail"] == "服务端处理数据类型不匹配"
     assert "Traceback" not in body["detail"]
+    assert "出错位置" not in body["detail"]
     assert body["error_type"] == "TypeError"
+    # 完整明细写入 state.log_info，供中间件落库/写日志文件
+    log_info = request.state.log_info
+    assert "TypeError" in log_info["detail"]
+    assert "got multiple values for keyword argument 'owner_email'" in log_info["detail"]
+    assert log_info["location"]
+    assert log_info["hint"]
+    assert "Traceback" in log_info["stack"]
+
+
+def test_validation_error_returns_concise_summary_only():
+    from pydantic import BaseModel, ValidationError
+
+    class ContactOut(BaseModel):
+        email: str
+
+    with pytest.raises(ValidationError) as caught:
+        ContactOut(email=None)  # type: ignore[arg-type]
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/agent/contacts",
+        "headers": [],
+        "query_string": b"",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "state": {"request_id": "a12bae8153bf"},
+    }
+    request = Request(scope)
+    response = asyncio.run(handle_unexpected_error(request, caught.value))
+    body = json.loads(response.body)
+    assert response.status_code == 500
+    assert body["detail"] == "数据格式校验失败"
+    assert body["error_type"] == "ValidationError"
+    assert body["request_id"] == "a12bae8153bf"
+    assert "ValidationError" in request.state.log_info["detail"]
+    assert "email" in request.state.log_info["detail"]

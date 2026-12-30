@@ -130,3 +130,94 @@ def test_scheduler_backoff_increases():
     assert backoff_seconds(1) < backoff_seconds(2) < backoff_seconds(3)
     assert backoff_seconds(99) == 1800
     assert MAX_RETRIES >= 2
+
+
+async def _role_perm_codes(session, role_code: str) -> set[str]:
+    from app.models import Permission, Role, RolePermission
+
+    role = (await session.execute(select(Role).where(Role.code == role_code))).scalar_one()
+    rows = await session.execute(
+        select(Permission.code)
+        .join(RolePermission, RolePermission.permission_id == Permission.id)
+        .where(RolePermission.role_id == role.id)
+    )
+    return {row[0] for row in rows.all()}
+
+
+@pytest.mark.asyncio
+async def test_builtin_role_presets_split_and_realign_once(memory_db):
+    from app.models import Permission, Role, RolePermission, SystemSetting
+    from app.services.rbac import RBAC_PRESET_VERSION, seed_rbac
+
+    basic = {"portal.home", "chat.use", "knowledge.ask", "docs.manage"}
+    advanced = {"vision.use", "agent.use", "evals.view"}
+
+    async with memory_db() as db:
+        await seed_rbac(db)
+        assert await _role_perm_codes(db, "user") == basic
+        editor_codes = await _role_perm_codes(db, "editor")
+        assert advanced <= editor_codes and {"admin.knowledge", "admin.ops"} <= editor_codes
+        # 模拟旧版本数据：普通用户被授予了视觉助手/智能助手/评测与费用
+        user_role = (await db.execute(select(Role).where(Role.code == "user"))).scalar_one()
+        for code in advanced:
+            perm_id = (await db.execute(select(Permission.id).where(Permission.code == code))).scalar_one()
+            db.add(RolePermission(role_id=user_role.id, permission_id=perm_id))
+        marker = await db.get(SystemSetting, "rbac_preset_version")
+        marker.value = "1"
+        await db.commit()
+
+    async with memory_db() as db:
+        await seed_rbac(db)
+        assert await _role_perm_codes(db, "user") == basic
+        assert (await db.get(SystemSetting, "rbac_preset_version")).value == RBAC_PRESET_VERSION
+
+    # 收敛只做一次：管理员之后再手动给普通用户加回权限，重启不会被覆盖
+    async with memory_db() as db:
+        user_role = (await db.execute(select(Role).where(Role.code == "user"))).scalar_one()
+        perm_id = (await db.execute(select(Permission.id).where(Permission.code == "evals.view"))).scalar_one()
+        db.add(RolePermission(role_id=user_role.id, permission_id=perm_id))
+        await db.commit()
+
+    async with memory_db() as db:
+        await seed_rbac(db)
+        assert "evals.view" in await _role_perm_codes(db, "user")
+
+
+@pytest.mark.asyncio
+async def test_user_multiple_roles_union_permissions(memory_db):
+    """一个用户可配置多个角色：权限取并集，primary role 同步为第一个角色。"""
+    from app.services.rbac import (
+        ensure_user_role,
+        get_user_role_codes,
+        has_permission,
+        seed_rbac,
+        set_user_roles,
+    )
+
+    async with memory_db() as db:
+        await seed_rbac(db)
+        user = User(email="multi@example.com", username="multi", password_hash="x", role="user", status="active")
+        db.add(user)
+        await db.flush()
+        await ensure_user_role(db, user, "user")
+        await db.commit()
+        assert await get_user_role_codes(db, user) == ["user"]
+        assert not await has_permission(db, user, "vision.use")
+
+        await set_user_roles(db, user, ["user", "front_full"])
+        await db.commit()
+        assert user.role == "user"
+        assert await get_user_role_codes(db, user) == ["user", "front_full"]
+        assert await has_permission(db, user, "vision.use")
+        assert await has_permission(db, user, "evals.view")
+        assert await has_permission(db, user, "docs.manage")
+
+        await set_user_roles(db, user, ["front_full"])
+        await db.commit()
+        assert user.role == "front_full"
+        assert await get_user_role_codes(db, user) == ["front_full"]
+
+        with pytest.raises(ValueError):
+            await set_user_roles(db, user, [])
+        with pytest.raises(ValueError):
+            await set_user_roles(db, user, ["ghost"])

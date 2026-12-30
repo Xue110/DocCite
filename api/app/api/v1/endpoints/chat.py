@@ -20,7 +20,7 @@ from app.schemas import (
     ExtractResult,
     MessageOut,
 )
-from app.core.security import get_current_user
+from app.core.security import require_permission
 from app.services.clock import with_current_time
 from app.services.llm import LLMError, complete, stream_complete
 from app.services.rag import citation_label, retrieve, should_refuse
@@ -51,7 +51,7 @@ async def _get_conversation(db: AsyncSession, user_id: int, conversation_id: int
 
 @router.get("/conversations", response_model=list[ConversationOut])
 async def list_conversations(
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> list[Conversation]:
     result = await db.execute(
@@ -63,7 +63,7 @@ async def list_conversations(
 @router.post("/conversations", response_model=ConversationOut)
 async def create_conversation(
     payload: ConversationCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> Conversation:
     conversation = Conversation(user_id=user.id, title=payload.title[:200] or "新对话")
@@ -77,7 +77,7 @@ async def create_conversation(
 async def branch_conversation(
     conversation_id: int,
     payload: ConversationBranch,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> Conversation:
     source = await _get_conversation(db, user.id, conversation_id)
@@ -111,7 +111,7 @@ async def branch_conversation(
 async def rename_conversation(
     conversation_id: int,
     payload: ConversationUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> Conversation:
     conversation = await _get_conversation(db, user.id, conversation_id)
@@ -124,7 +124,7 @@ async def rename_conversation(
 @router.delete("/conversations/{conversation_id}")
 async def delete_conversation(
     conversation_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     conversation = await _get_conversation(db, user.id, conversation_id)
@@ -136,7 +136,7 @@ async def delete_conversation(
 @router.get("/conversations/{conversation_id}/messages", response_model=list[MessageOut])
 async def list_messages(
     conversation_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> list[MessageOut]:
     conversation = await _get_conversation(db, user.id, conversation_id)
@@ -175,7 +175,7 @@ async def list_messages(
 async def chat_stream(
     request: Request,
     payload: ChatRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     image_url = payload.image_url.strip()
@@ -420,7 +420,7 @@ async def chat_stream(
                 location=info["location"],
                 stack=info["stack"],
             )
-            message = f"{info['summary']}：{info['detail']}"[:400]
+            message = info["summary"][:400]
             yield f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream")
@@ -429,7 +429,7 @@ async def chat_stream(
 @router.post("/chat/extract", response_model=ExtractResult)
 async def extract_structured(
     payload: ExtractRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("chat.use")),
     db: AsyncSession = Depends(get_db),
 ) -> ExtractResult:
     messages = [

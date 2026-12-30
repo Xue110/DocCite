@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BookOpen, CalendarDays, Check, ClipboardList, CloudUpload, FileCode, FolderOpen, GraduationCap, ChevronDown, ChevronRight, FileText, History, LoaderCircle, MessageSquare, Scale, Search, Shield, Sparkles, Trash2, TrendingUp, Upload, UploadCloud, Users, X, Zap, type LucideIcon } from 'lucide-react'
+import { BookOpen, CalendarDays, Check, ClipboardList, CloudUpload, Eye, FileCode, FolderOpen, GraduationCap, ChevronDown, ChevronRight, FileText, History, LoaderCircle, MessageSquare, Scale, Search, Shield, Sparkles, Trash2, TrendingUp, Upload, UploadCloud, Users, X, Zap, type LucideIcon } from 'lucide-react'
 import { Button, Checkbox, Input, Modal, Segmented, message } from 'antd'
 import { SearchSelect } from '@shared/components/SearchSelect'
 import { Markdown } from '@/components/Markdown'
+import { DocumentPreviewModal, type PreviewTarget } from '@/components/DocumentPreviewModal'
 import { EmptyState, SkeletonList } from '@/components/States'
 import { api, type CategoryResponse, type ChunkItem, type ContactItem, type DocumentCategory, type DocumentItem, type DocumentShareItem, type DocumentVersionItem } from '@shared/api'
 
@@ -37,6 +38,7 @@ export function DocsPage() {
   const [docs, setDocs] = useState<DocumentItem[]>([])
   const [chunksByDoc, setChunksByDoc] = useState<Record<number, ChunkItem[]>>({})
   const [expandedId, setExpandedId] = useState<number | undefined>()
+  const [previewDoc, setPreviewDoc] = useState<PreviewTarget | null>(null)
   const [keyword, setKeyword] = useState('')
   const [docsLoading, setDocsLoading] = useState(true)
   const [scope, setScope] = useState<'all' | 'shared' | 'personal'>('all')
@@ -320,7 +322,7 @@ export function DocsPage() {
       </div>
       <div className="panel doc-table docs-board">
         <div className="doc-table-head">
-          <span>文件</span><span>范围</span><span>分类</span><span>字数</span><span></span>
+          <span>文件</span><span>范围</span><span>分类</span><span>字数</span><span className="doc-actions-head">操作</span>
         </div>
         <div className="doc-table-body">
           {docsLoading && <SkeletonList rows={5} />}
@@ -341,6 +343,16 @@ export function DocsPage() {
                 <span className={`cat-tag cat-tone-${toneOf(doc.category)}`}>{doc.category || '未分类'}</span>
                 <span className="muted">{doc.char_count} 字 · v{doc.version || 1}</span>
                 <span className="doc-row-actions">
+                  <span
+                    className="icon-btn"
+                    title="预览完整文档"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setPreviewDoc({ id: doc.id, filename: doc.filename })
+                    }}
+                  >
+                    <Eye size={14} />
+                  </span>
                   <span
                     className="icon-btn"
                     title="版本记录与覆盖更新"
@@ -588,6 +600,7 @@ export function DocsPage() {
           </div>
         </Modal>
       )}
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
     </div>
   )
 }
