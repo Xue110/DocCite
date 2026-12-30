@@ -23,10 +23,10 @@ import { LogScreen } from '@/pages/logs/LogScreen'
 import { AnnouncePage } from '@/pages/announce/AnnouncePage'
 
 /** 后台单页应用：按权限码决定每个路由可进入的页面。 */
-export function AdminApp({ user }: { user: UserInfo }) {
+export function AdminApp({ user, onLogout }: { user: UserInfo; onLogout: () => void }) {
   const path = useLocation().pathname
   if (path.startsWith('/logs/screen')) {
-    return can(user, 'admin.ops') ? <LogScreen /> : <AdminShell user={user}><Denied code="admin.ops" /></AdminShell>
+    return can(user, 'admin.ops') ? <LogScreen /> : <AdminShell user={user} onLogout={onLogout}><Denied code="admin.ops" /></AdminShell>
   }
   let page = <Denied code="admin.overview" />
   if (path.startsWith('/settings')) page = can(user, 'admin.settings') ? <SettingsPage /> : <Denied code="admin.settings" />
@@ -48,7 +48,7 @@ export function AdminApp({ user }: { user: UserInfo }) {
   else if (can(user, 'admin.ops')) page = <AgentRunsPage />
   else if (can(user, 'admin.vision')) page = <VisionAdminPage />
   else if (can(user, 'admin.storage')) page = <StorageAdminPage />
-  return <AdminShell user={user}>{page}</AdminShell>
+  return <AdminShell user={user} onLogout={onLogout}>{page}</AdminShell>
 }
 
 /** 票据交接只执行一次：StrictMode 下引导 effect 会跑两遍，共享同一个换票 Promise，避免第二遍读不到已被抹掉的票据。 */
@@ -141,7 +141,7 @@ function AdminEntry() {
   return (
     <Routes>
       <Route path="/login" element={<Navigate to="/" replace />} />
-      <Route path="*" element={<AdminApp user={user} />} />
+      <Route path="*" element={<AdminApp user={user} onLogout={() => { setNotice(''); setUser(null) }} />} />
     </Routes>
   )
 }

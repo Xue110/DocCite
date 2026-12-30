@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import {
   Activity, AlertTriangle, BookOpen, Bot, CalendarClock, Camera, HardDrive, KeyRound, LayoutDashboard,
   LibraryBig, Megaphone, MessagesSquare, Monitor, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, Tags,
@@ -32,8 +32,7 @@ function backCrumbs(pathname: string): string[] {
   return []
 }
 
-export function AdminShell({ children, user }: { children: ReactNode; user: UserInfo }) {
-  const navigate = useNavigate()
+export function AdminShell({ children, user, onLogout }: { children: ReactNode; user: UserInfo; onLogout: () => void }) {
   const { pathname } = useLocation()
   const [profileOpen, setProfileOpen] = useState(false)
   const [profilePatch, setProfilePatch] = useState<Partial<UserInfo>>({})
@@ -76,10 +75,11 @@ export function AdminShell({ children, user }: { children: ReactNode; user: User
     return items
   }, [user])
 
-  async function logout() {
-    try { await api.logout() } catch { /* 吊销失败也清除本地登录态 */ }
+  function logout() {
+    // 先吊销刷新令牌（不阻塞界面），立即清除本地登录态并通知入口回到登录页
+    void api.logout().catch(() => undefined)
     clearToken()
-    navigate('/login')
+    onLogout()
   }
 
   return (
@@ -103,7 +103,7 @@ export function AdminShell({ children, user }: { children: ReactNode; user: User
           portal="back"
           crumbs={backCrumbs(pathname)}
           onProfile={() => setProfileOpen(true)}
-          onLogout={() => void logout()}
+          onLogout={logout}
           onSwitchPortal={(target) => {
             if (target === 'front') void redirectToPortal(FRONT_UI_URL).catch(() => undefined)
           }}

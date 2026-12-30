@@ -69,10 +69,11 @@ export function Shell({ children, user }: { children: ReactNode; user: UserInfo 
     return items
   }, [user])
 
-  async function logout() {
-    try { await api.logout() } catch { /* 吊销失败也清除本地登录态 */ }
+  function logout() {
+    // 先吊销刷新令牌（不阻塞界面），立即清除本地登录态并回到登录页
+    void api.logout().catch(() => undefined)
     clearToken()
-    navigate('/login')
+    navigate('/login', { replace: true })
   }
 
   return (
@@ -97,7 +98,7 @@ export function Shell({ children, user }: { children: ReactNode; user: UserInfo 
             portal="front"
             crumbs={frontCrumbs(pathname)}
             onProfile={() => setProfileOpen(true)}
-            onLogout={() => void logout()}
+            onLogout={logout}
             onSwitchPortal={(target) => {
               if (target === 'back') void redirectToPortal(BACK_UI_URL).catch(() => undefined)
             }}
