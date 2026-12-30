@@ -98,6 +98,14 @@ async def migrate_schema() -> None:
         "ALTER TABLE automations ADD COLUMN IF NOT EXISTS weekdays VARCHAR(40) DEFAULT ''",
         "ALTER TABLE automations ADD COLUMN IF NOT EXISTS month_of_year INTEGER",
         "ALTER TABLE automations ADD COLUMN IF NOT EXISTS holiday_policy VARCHAR(20) DEFAULT 'ignore'",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(20)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(60)",
+        "ALTER TABLE users ALTER COLUMN email DROP NOT NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone ON users (phone)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_username ON users (username)",
+        "CREATE TABLE IF NOT EXISTS sms_codes (id SERIAL PRIMARY KEY, phone VARCHAR(20) NOT NULL, scene VARCHAR(24) NOT NULL DEFAULT 'login', code_hash VARCHAR(128) NOT NULL DEFAULT '', used BOOLEAN NOT NULL DEFAULT FALSE, attempts INTEGER NOT NULL DEFAULT 0, client_ip VARCHAR(64) NOT NULL DEFAULT '', expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())",
+        "CREATE INDEX IF NOT EXISTS ix_sms_codes_phone ON sms_codes (phone)",
+        "CREATE INDEX IF NOT EXISTS ix_sms_codes_scene ON sms_codes (scene)",
     ]
     async with db.engine.begin() as conn:
         for statement in statements:
@@ -125,6 +133,8 @@ MYSQL_COLUMNS = [
     ("automations", "dead_letter", "ALTER TABLE automations ADD COLUMN dead_letter TINYINT(1) NOT NULL DEFAULT 0"),
     ("reminders", "retry_count", "ALTER TABLE reminders ADD COLUMN retry_count INT NOT NULL DEFAULT 0"),
     ("todos", "due_retry_count", "ALTER TABLE todos ADD COLUMN due_retry_count INT NOT NULL DEFAULT 0"),
+    ("users", "phone", "ALTER TABLE users ADD COLUMN phone VARCHAR(20) NULL"),
+    ("users", "username", "ALTER TABLE users ADD COLUMN username VARCHAR(60) NULL"),
 ]
 
 
@@ -143,6 +153,20 @@ async def migrate_schema_mysql() -> None:
             )
             if not result.scalar():
                 await conn.execute(text(ddl))
+        # 手机号注册的账号可以没有邮箱，邮箱列改为可空
+        await conn.execute(text("ALTER TABLE users MODIFY COLUMN email VARCHAR(255) NULL"))
+        index_rows = (
+            await conn.execute(
+                text(
+                    "SELECT index_name FROM information_schema.statistics "
+                    "WHERE table_schema = DATABASE() AND table_name = 'users'"
+                )
+            )
+        ).scalars().all()
+        existing_indexes = {str(name).lower() for name in index_rows}
+        for index_name, column in (("ix_users_phone", "phone"), ("ix_users_username", "username")):
+            if index_name not in existing_indexes:
+                await conn.execute(text(f"CREATE UNIQUE INDEX {index_name} ON users ({column})"))
 
 
 async def prepare_schema() -> None:

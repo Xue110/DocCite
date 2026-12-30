@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import Automation, User
-from app.security import require_permission
+from app.security import require_permission, user_label_column
 from app.services.automations import (
     FREQUENCY_LABELS,
     HOLIDAY_POLICY_LABELS,
@@ -176,7 +176,7 @@ async def update_automation_admin(
     )
     await db.commit()
     await db.refresh(item)
-    email = (await db.execute(select(User.email).where(User.id == item.user_id))).scalar_one_or_none() or ""
+    email = (await db.execute(select(user_label_column()).where(User.id == item.user_id))).scalar_one_or_none() or ""
     return automation_to_dict(item, str(email))
 
 

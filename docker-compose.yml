@@ -26,6 +26,12 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-https://qianfan.baidubce.com/v2}
       LLM_MODEL: ${LLM_MODEL:-deepseek-v4-pro}
       CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080
+      SMS_ACCESS_KEY_ID: ${SMS_ACCESS_KEY_ID:-}
+      SMS_ACCESS_KEY_SECRET: ${SMS_ACCESS_KEY_SECRET:-}
+      SMS_SIGN_NAME: ${SMS_SIGN_NAME:-}
+      SMS_TEMPLATE_CODE: ${SMS_TEMPLATE_CODE:-}
+      SMS_TEMPLATE_PARAM: ${SMS_TEMPLATE_PARAM:-}
+      SMS_STUB_ENABLED: ${SMS_STUB_ENABLED:-false}
     ports:
       - "8000:8000"
     depends_on:

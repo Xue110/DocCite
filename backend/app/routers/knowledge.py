@@ -21,7 +21,7 @@ from app.schemas import (
     RagAskResponse,
     UrlIngestRequest,
 )
-from app.security import get_current_user
+from app.security import get_current_user, user_label_column
 from app.services.documents import UploadTooLargeError, extract_text, read_upload_limit
 from app.services.ingest import apply_new_version, ingest_document, ingest_url
 from app.services.rag import answer_question, get_document_with_chunks, list_documents
@@ -46,7 +46,7 @@ async def doc_payloads(
     owner_ids = {doc.user_id for doc in documents if doc.user_id}
     owners: dict[int, str] = {}
     if owner_ids:
-        owner_rows = (await db.execute(select(User.id, User.email).where(User.id.in_(owner_ids)))).all()
+        owner_rows = (await db.execute(select(User.id, user_label_column()).where(User.id.in_(owner_ids)))).all()
         owners = {int(uid): str(email) for uid, email in owner_rows}
     doc_ids = [doc.id for doc in documents]
     shared_map: dict[int, list[str]] = {doc_id: [] for doc_id in doc_ids}
@@ -55,7 +55,7 @@ async def doc_payloads(
             select(DocumentShare.document_id, User.email)
             .join(User, DocumentShare.user_id == User.id)
             .where(DocumentShare.document_id.in_(doc_ids))
-            .order_by(User.email)
+            .order_by(user_label_column())
         )
     ).all()
     for doc_id, email in share_rows:
@@ -186,10 +186,10 @@ MAX_SHARES_PER_DOCUMENT = 50
 async def _share_list(db: AsyncSession, document_id: int) -> list[DocumentShareOut]:
     rows = (
         await db.execute(
-            select(User.id, User.email)
+            select(User.id, user_label_column())
             .join(DocumentShare, DocumentShare.user_id == User.id)
             .where(DocumentShare.document_id == document_id)
-            .order_by(User.email)
+            .order_by(user_label_column())
         )
     ).all()
     return [DocumentShareOut(user_id=row[0], email=row[1]) for row in rows]

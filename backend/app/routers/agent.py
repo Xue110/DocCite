@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.db import get_db
 from app.models import AgentRun, AgentStep, Automation, Reminder, TaskTemplate, Todo, User, UserMemory
+from app.security import user_display_name
 from app.schemas import (
     AgentApprovalRequest,
     AgentRunOut,
@@ -63,7 +64,7 @@ async def list_automations(user: User = Depends(get_current_user), db: AsyncSess
     result = await db.execute(
         select(Automation).where(Automation.user_id == user.id).order_by(Automation.id.desc()).limit(20)
     )
-    return [automation_to_dict(item, user.email) for item in result.scalars()]
+    return [automation_to_dict(item, user_display_name(user)) for item in result.scalars()]
 
 
 @router.get("/automations/options")

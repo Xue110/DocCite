@@ -42,7 +42,7 @@ from app.schemas import (
     VisionConfigUpdate,
     WebhookTestRequest,
 )
-from app.security import hash_password, require_any_permission, require_permission
+from app.security import get_user_by_username, hash_password, require_any_permission, require_permission, user_display_name, user_label_column
 from app.seed import seed_user_handbook
 from app.services.agent_audit import CATEGORY_LABELS, RISK_LABELS, STATUS_LABELS
 from app.services.documents import UploadTooLargeError, read_upload_limit
@@ -101,7 +101,7 @@ async def overview(admin: User = Depends(require_permission("admin.overview")), 
         "cost": float(cost or 0),
         "feedback": int(feedback or 0),
         "mock_llm": using_mock(),
-        "admin": admin.email,
+        "admin": user_display_name(admin),
         "usage_by_kind": [{"name": kind, "value": int(count)} for kind, count in kind_rows],
         "docs_by_scope": [{"name": scope, "value": int(count)} for scope, count in scope_rows],
         "users_by_role": [{"name": role, "value": int(count)} for role, count in role_rows],
@@ -155,7 +155,7 @@ async def test_email(
     payload: EmailTestRequest,
     admin: User = Depends(require_permission("admin.settings")),
 ) -> dict:
-    to = payload.to.strip() or admin.email
+    to = payload.to.strip() or admin.email or user_display_name(admin)
     try:
         await send_email(
             to,
@@ -268,7 +268,7 @@ async def _service_stats(db: AsyncSession, scope: str) -> dict:
 
     recent_rows = (
         await db.execute(
-            select(VisionEvent, User.email)
+            select(VisionEvent, user_label_column())
             .join(User, User.id == VisionEvent.user_id)
             .where(cond)
             .order_by(VisionEvent.id.desc())
@@ -431,7 +431,10 @@ async def create_user(
     exists = await db.execute(select(User).where(User.email == email))
     if exists.scalar_one_or_none() is not None:
         raise HTTPException(status_code=409, detail="这个邮箱已经存在")
-    user = User(email=email, password_hash=hash_password(payload.password), role="user", status="active")
+    username = email.split("@", 1)[0]
+    if await get_user_by_username(db, username):
+        username = None
+    user = User(email=email, username=username, password_hash=hash_password(payload.password), role="user", status="active")
     db.add(user)
     await db.flush()
     await seed_user_handbook(db, user.id)
@@ -468,7 +471,7 @@ async def update_user(
 async def list_all_documents(admin: User = Depends(require_permission("admin.knowledge")), db: AsyncSession = Depends(get_db)):
     _ = admin
     result = await db.execute(
-        select(Document, User.email).join(User, User.id == Document.user_id).order_by(Document.id.desc())
+        select(Document, user_label_column()).join(User, User.id == Document.user_id).order_by(Document.id.desc())
     )
     return [_doc_out(document, email) for document, email in result.all()]
 
@@ -562,7 +565,7 @@ async def delete_any_document(
 async def list_conversations(admin: User = Depends(require_permission("admin.audit")), db: AsyncSession = Depends(get_db)):
     _ = admin
     result = await db.execute(
-        select(Conversation, User.email)
+        select(Conversation, user_label_column())
         .join(User, User.id == Conversation.user_id)
         .order_by(Conversation.id.desc())
         .limit(100)
@@ -577,7 +580,7 @@ async def list_conversations(admin: User = Depends(require_permission("admin.aud
 async def list_usage(admin: User = Depends(require_permission("admin.audit")), db: AsyncSession = Depends(get_db)):
     _ = admin
     result = await db.execute(
-        select(UsageLog, User.email).join(User, User.id == UsageLog.user_id).order_by(UsageLog.id.desc()).limit(100)
+        select(UsageLog, user_label_column()).join(User, User.id == UsageLog.user_id).order_by(UsageLog.id.desc()).limit(100)
     )
     return [
         {
@@ -641,6 +644,8 @@ async def list_agent_actions(
                 AgentActionLog.action.like(kw),
                 AgentActionLog.action_label.like(kw),
                 User.email.like(kw),
+                User.username.like(kw),
+                User.phone.like(kw),
             )
         )
 
@@ -649,12 +654,12 @@ async def list_agent_actions(
         count_stmt = count_stmt.where(*clauses)
     total = (await db.execute(count_stmt)).scalar() or 0
 
-    stmt = select(AgentActionLog, User.email).outerjoin(User, User.id == AgentActionLog.user_id)
+    stmt = select(AgentActionLog, user_label_column()).outerjoin(User, User.id == AgentActionLog.user_id)
     if clauses:
         stmt = stmt.where(*clauses)
     rows = (await db.execute(stmt.order_by(AgentActionLog.id.desc()).limit(limit).offset(offset))).all()
 
-    users = (await db.execute(select(User.id, User.email).order_by(User.id))).all()
+    users = (await db.execute(select(User.id, user_label_column()).order_by(User.id))).all()
     actions = (
         await db.execute(
             select(AgentActionLog.action, func.max(AgentActionLog.action_label)).group_by(AgentActionLog.action)

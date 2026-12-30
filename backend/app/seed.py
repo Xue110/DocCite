@@ -60,16 +60,19 @@ async def seed_user_handbook(db: AsyncSession, user_id: int) -> None:
 
 
 async def _ensure_user(db: AsyncSession, email: str, password: str, role: str) -> User:
+    username = email.split("@", 1)[0]
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
     if user is None:
-        user = User(email=email, password_hash=hash_password(password), role=role, status="active")
+        user = User(email=email, username=username, password_hash=hash_password(password), role=role, status="active")
         db.add(user)
         await db.flush()
         if role == "user":
             await seed_user_handbook(db, user.id)
     else:
         user.role = role
+        if not user.username:
+            user.username = username
         if not user.status:
             user.status = "active"
     return user

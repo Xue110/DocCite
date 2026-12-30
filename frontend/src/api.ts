@@ -142,10 +142,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
-  login: (email: string, password: string) =>
+  login: (identifier: string, password: string) =>
     request<TokenPair>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ identifier, password }),
+    }),
+  sendSmsCode: (phone: string, scene: 'register' | 'login' | 'change_password') =>
+    request<{ ok: boolean; message: string; interval_seconds: number; expires_in: number; stub?: boolean; dev_code?: string | null }>(
+      '/api/auth/sms/send',
+      { method: 'POST', body: JSON.stringify({ phone, scene }) },
+    ),
+  loginWithPhone: (phone: string, code: string) =>
+    request<TokenPair>('/api/auth/phone/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code }),
+    }),
+  registerWithPhone: (phone: string, code: string, username: string, password: string) =>
+    request<TokenPair>('/api/auth/phone/register', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code, username, password }),
     }),
   refresh: (refreshToken: string) =>
     request<TokenPair>('/api/auth/refresh', {
@@ -157,10 +172,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ refresh_token: refreshToken }),
     }),
-  changePassword: (oldPassword: string, newPassword: string) =>
+  changePassword: (oldPassword: string, newPassword: string, smsCode = '') =>
     request<TokenPair>('/api/auth/change-password', {
       method: 'POST',
-      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword, sms_code: smsCode }),
+    }),
+  updateProfile: (payload: { username: string }) =>
+    request<{ ok: boolean; username: string }>('/api/auth/profile', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   me: () => request<UserInfo>('/api/auth/me'),
   announcements: () => request<Announcement[]>('/api/announcements'),
@@ -520,7 +540,7 @@ export type StorageTestResult = {
   oss: { ok: boolean; error?: string; bucket?: string; endpoint?: string; latency_ms?: number }
 }
 
-export type UserInfo = { id: number; email: string; role: string; status: string; permissions?: string[] }
+export type UserInfo = { id: number; email: string | null; username?: string | null; phone?: string | null; role: string; status: string; permissions?: string[] }
 export type RoleItem = { id: number; code: string; name: string; description: string; builtin: boolean; permissions: string[] }
 export type PermissionItem = { id: number; code: string; name: string; group_name: string }
 export type Conversation = { id: number; title: string; created_at: string }

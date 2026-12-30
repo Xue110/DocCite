@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import logging
 import os
+import re
 from pathlib import Path
 import secrets
 
@@ -107,6 +108,26 @@ async def get_current_user(
     return user
 
 
+async def get_optional_user(
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: AsyncSession = Depends(get_db),
+) -> User | None:
+    """可选登录态：未带令牌或令牌无效返回 None，不抛 401。"""
+    if creds is None:
+        return None
+    try:
+        payload = jwt.decode(creds.credentials, get_secret_key(), algorithms=["HS256"])
+        if payload.get("type") != "access":
+            return None
+        user_id = int(payload["sub"])
+    except Exception:
+        return None
+    user = await db.get(User, user_id)
+    if user is None or user.status != "active":
+        return None
+    return user
+
+
 async def get_current_admin(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -150,6 +171,45 @@ def require_permission(code: str):
 async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
     result = await db.execute(select(User).where(User.email == email.lower()))
     return result.scalar_one_or_none()
+
+
+async def get_user_by_phone(db: AsyncSession, phone: str) -> User | None:
+    result = await db.execute(select(User).where(User.phone == phone))
+    return result.scalar_one_or_none()
+
+
+async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
+    result = await db.execute(select(User).where(User.username == username))
+    return result.scalar_one_or_none()
+
+
+_PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
+
+
+def user_display_name(user: User | None) -> str:
+    """统一展示名：用户名优先，其次邮箱、手机号。"""
+    if user is None:
+        return ""
+    return (user.username or user.email or user.phone or f"用户{user.id}").strip()
+
+
+def user_label_column():
+    """SQL 层的展示名表达式，供后台列表在手机号账号没有邮箱时兜底。"""
+    from sqlalchemy import func
+
+    return func.coalesce(User.username, User.email, User.phone)
+
+
+async def get_user_by_identifier(db: AsyncSession, identifier: str) -> User | None:
+    """按邮箱 / 手机号 / 用户名查找用户。"""
+    text = (identifier or "").strip()
+    if not text:
+        return None
+    if "@" in text:
+        return await get_user_by_email(db, text)
+    if _PHONE_RE.match(text):
+        return await get_user_by_phone(db, text)
+    return await get_user_by_username(db, text)
 
 
 REFRESH_TOKEN_TTL_DAYS = 14

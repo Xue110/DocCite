@@ -19,8 +19,39 @@ class LogoutIn(BaseModel):
 
 
 class ChangePasswordIn(BaseModel):
-    old_password: str = Field(min_length=1)
+    old_password: str = ""
     new_password: str = Field(min_length=6, max_length=72)
+    # 已绑定手机号的账号必须提供短信验证码；未绑定手机号的历史账号仍用原密码校验
+    sms_code: str = ""
+
+
+class LoginIn(BaseModel):
+    """密码登录：identifier 可为邮箱、手机号或用户名；email 字段保留兼容旧客户端。"""
+
+    identifier: str = ""
+    email: str = ""
+    password: str = Field(min_length=1, max_length=72)
+
+
+PHONE_PATTERN = r"^1[3-9]\d{9}$"
+USERNAME_PATTERN = r"^[\w\u4e00-\u9fa5.-]{2,30}$"
+
+
+class SmsSendIn(BaseModel):
+    phone: str = Field(pattern=PHONE_PATTERN)
+    scene: Literal["register", "login", "change_password"] = "login"
+
+
+class PhoneRegisterIn(BaseModel):
+    phone: str = Field(pattern=PHONE_PATTERN)
+    code: str = Field(min_length=4, max_length=8)
+    username: str = Field(pattern=USERNAME_PATTERN)
+    password: str = Field(min_length=6, max_length=72)
+
+
+class PhoneLoginIn(BaseModel):
+    phone: str = Field(pattern=PHONE_PATTERN)
+    code: str = Field(min_length=4, max_length=8)
 
 
 class UserCreate(BaseModel):
@@ -30,7 +61,9 @@ class UserCreate(BaseModel):
 
 class UserOut(BaseModel):
     id: int
-    email: EmailStr
+    email: str | None = None
+    username: str | None = None
+    phone: str | None = None
     role: str = "user"
     status: str = "active"
     permissions: list[str] = []

@@ -6,9 +6,10 @@
 
 - **可观测性**：错误提示升级为「中文问题 + 异常类型 + 出错位置（文件:行号 函数）+ 处理建议 + 排查编号」；日志同时输出控制台与轮转文件 `backend/logs/doccite.log`，4xx/5xx 统一入库 `system_logs`；后台新增「系统日志」页（筛选、统计、详情堆栈、原始日志）与全屏深色「监控大屏」。
 - **登录与令牌**：移除内置默认签名密钥（未配置时自动生成并持久化，Docker 下强制显式配置）；访问令牌 30 分钟 + 刷新令牌轮换/重用吊销；新增改密、登出吊销与失败锁定、接口限流。
+- **手机号验证码**：支持手机号 + 短信验证码注册/登录（阿里云号码认证 dypnsapi），密码登录支持邮箱 / 手机号 / 用户名；修改密码需绑定手机号验证码。
 - **检索升级**：支持 OpenAI 兼容 Embedding 与本地 n-gram 降级、pgvector HNSW 索引与版本切换重建、按标题层级 / 页码 / 来源链接的结构化切片与精确引用。
 - **调度与稳定性**：提醒、待办到期提醒与周期任务采用数据库原子抢占（多实例不重复发送）+ 指数退避重试 + 死信告警；配置修改通过 `config_version` 多 worker 热同步；模型调用带熔断、重试与月度预算，SSE 带心跳、断连停止与前端自动重连。
-- **工程化**：Alembic 迁移（`0001`–`0005`）、SQLite 内存集成测试与端到端用例、备份与日志清理脚本、GitHub Actions CI、上传/出站请求安全基线（大小限制、分页上限、SSRF 逐跳校验）。
+- **工程化**：Alembic 迁移（`0001`–`0006`）、SQLite 内存集成测试与端到端用例、备份与日志清理脚本、GitHub Actions CI、上传/出站请求安全基线（大小限制、分页上限、SSRF 逐跳校验）。
 - **前端体验**：拆分后台页面与公共布局组件，全局 ErrorBoundary、统一空态/骨架屏、后台分类管理、周期任务与节假日可视化配置。
 
 ## 你将看到什么
@@ -126,6 +127,19 @@
 - **监控大屏**（`/admin/logs/screen`）：全屏深色大屏，每 5 秒自动刷新，展示近 24 小时 / 7 天 / 30 天的错误与警告趋势、日志分类分布、TOP 出错接口、TOP 错误原因与实时日志流，适合挂在值班屏上观察。
 - **接口**：`GET /api/admin/logs`（筛选分页）、`GET /api/admin/logs/summary?days=1`（统计汇总）、`GET /api/admin/logs/{id}`（详情含堆栈）、`GET /api/admin/logs/raw?lines=200`（原始日志文件尾部）。
 
+## 手机号验证码注册与登录
+
+- **三种登录方式**（`/login` 前台）：
+  - **手机号 + 短信验证码登录**（默认方式）：输入 11 位手机号，点「获取验证码」，60 秒倒计时后可重发；
+  - **密码登录**：账号框支持 **邮箱 / 手机号 / 用户名** 任意一种 + 密码（旧接口 `{email, password}` 仍兼容）；
+  - **手机号注册**：手机号 + 验证码 + **用户名**（2-30 位中英文/数字/下划线）+ 登录密码（至少 6 位），注册成功自动登录并生成个人手册文档。自助注册需管理员在后台「模型与密钥 → 允许前台自助注册」开启。
+- **修改密码必须短信验证码**：侧边栏「改密」会向当前账号**绑定的手机号**发送 `change_password` 场景验证码，校验通过并设置新密码后，其他设备登录态立即失效；原密码为选填（填了会一并校验）。未绑定手机号的历史账号（如演示邮箱账号）沿用原密码校验。
+- **验证码安全规则**：按场景隔离（注册 / 登录 / 改密），5 分钟有效、一次性消费、最多尝试 5 次；同一手机号 60 秒内不可重复发送、每日最多 10 次；发送与校验同时受 IP 限流（10 分钟 20 次）；`change_password` 场景只允许已登录用户向自己的绑定手机号发送。错误提示均为中文可读文案（如「发送过于频繁，请 N 秒后再试」「该手机号尚未注册，请先注册」「验证码不正确或已过期」）。
+- **短信通道**：对接阿里云**号码认证服务**（dypnsapi）`SendSmsVerifyCode` / `CheckSmsVerifyCode`，由云端生成与校验验证码，模板参数为 `{"code":"##code##","min":"5"}`，与毕设「智能视觉助手」项目使用同一套接口与参数。后端用 RPC 签名（HMAC-SHA1）直接调用，无需安装阿里云 SDK。
+- **配置**（服务端 `.env`，不要提交到仓库）：`SMS_ACCESS_KEY_ID`、`SMS_ACCESS_KEY_SECRET`、`SMS_SIGN_NAME`、`SMS_TEMPLATE_CODE`、`SMS_TEMPLATE_PARAM`（默认 `{"code":"##code##","min":"5"}`）、`SMS_ENDPOINT`（默认 `https://dypnsapi.aliyuncs.com/`）。本地开发可设 `SMS_STUB_ENABLED=true`：不真实发短信，固定验证码 `123456`（界面会提示测试验证码）；未配置时接口返回「短信服务未配置…」的明确提示而不是假装成功。
+- **数据模型**：`users` 新增 `phone`（唯一）、`username`（唯一），`email` 改为可空以支持纯手机号账号；`sms_codes` 表记录发送场景、哈希、过期时间、尝试次数与消费状态。登录返回的 `email` 可能为空，前端展示名统一取「用户名 → 邮箱 → 手机号」，后台用户管理页可按用户名 / 邮箱 / 手机号搜索。
+- **接口**：`POST /api/auth/sms/send`（`{phone, scene}`）、`POST /api/auth/phone/register`、`POST /api/auth/phone/login`、`POST /api/auth/login`（`{identifier, password}`）、`POST /api/auth/change-password`（`{new_password, sms_code, old_password?}`）、`POST /api/auth/profile`（修改用户名）；`GET /api/auth/me` 返回 `username / phone / email`。
+
 ## 安全基线
 
 - **签名密钥**：不再内置可预测的默认 `SECRET_KEY`；未配置时自动生成 48 字节随机密钥并保存到本机 `LOCALAPPDATA/knowledge-workbench/doccite_secret.key`（权限 0600），重启后复用。设置 `REQUIRE_SECRET_KEY=true` 可强制要求通过环境变量配置至少 32 字节的随机密钥（Docker Compose 已默认强制）。
@@ -146,7 +160,7 @@
 - **调度互斥与重试**：提醒、待办到期提醒与周期任务采用数据库原子条件更新抢占，多实例部署不会重复发送；执行失败按 1/2/4 分钟指数退避重试，超过 3 次重试标记死信并向群机器人发告警（若已配置）。
 - **配置热同步**：`system_settings.config_version` 随后台保存递增，每个 worker 每 5 秒检测版本变化并重载运行时配置，不再只在一个进程里生效。
 - **流式问答可靠性**：SSE 每 15 秒发送心跳注释行，服务端检测客户端断连即关闭上游流并停止落库与计费；前端在连接中断时自动以 `retry=true` 重连一次（不会重复插入用户消息），并全局包裹 ErrorBoundary、统一空态与骨架屏。
-- **数据库迁移**：`backend/alembic.ini` + `backend/migrations/` 统一管理表结构变更，已执行到 `0005_system_logs`；`bootstrap.prepare_schema` 仍保留幂等补列以兼容直接启动。日常迁移命令：`cd backend && python -m alembic upgrade head`。
+- **数据库迁移**：`backend/alembic.ini` + `backend/migrations/` 统一管理表结构变更，已执行到 `0006_phone_auth`；`bootstrap.prepare_schema` 仍保留幂等补列以兼容直接启动。日常迁移命令：`cd backend && python -m alembic upgrade head`。
 - **健康检查与可观测性**：`GET /api/health` 检查数据库、调度器、模型、向量配置与节假日覆盖范围；所有响应带 `X-Request-ID` 与 `X-Response-Time-Ms`，服务端记录结构化访问日志，超过 1.5 秒的请求自动告警。
 - **备份与清理**：`python scripts/backup_db.py` 调用 mysqldump/pg_dump 压缩归档并保留最近 14 份；`python scripts/cleanup_logs.py --days 180` 统计过期日志，加 `--apply` 才删除 `usage_logs` / `agent_action_logs` / `vision_events` / `system_logs`。节假日官方库覆盖到 2027 年，剩余不足 90 天时 /api/health 与后台日历页显示更新提醒。
 - **CI**：`.github/workflows/ci.yml` 在 push / PR 时运行 pytest（含 SQLite 内存集成测试）与前端 lint + build。
@@ -242,7 +256,7 @@ backend/            FastAPI 后端（路由、服务、模型、测试）
   app/services/     llm、llm_guard、http_client、embeddings、vector_index、reindex、category_service、
                     scheduler_lock、scheduler_retry、system_logs、logging_setup、vision、oss、rbac、runtime、
                     automations、calendar_cn、agent_audit 等
-  migrations/       Alembic 迁移版本（0001-0005）
+  migrations/       Alembic 迁移版本（0001-0006）
 frontend/src/       React + TypeScript 前端（App.tsx、admin.tsx、AppChrome.tsx、Vision.tsx、
                     VisionHistory.tsx、SearchSelect.tsx、References.tsx、States.tsx、ErrorBoundary.tsx、
                     hooks.ts、admin/ 子页面模块、api.ts、index.css）

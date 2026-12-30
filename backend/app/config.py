@@ -69,6 +69,24 @@ class Settings(BaseSettings):
     # 群机器人 Webhook（企业微信 / 钉钉 / 通用）：未在后台配置时使用这些默认值
     webhook_url: str = ""
 
+    # 手机号验证码登录（阿里云号码认证服务 dypnsapi：SendSmsVerifyCode / CheckSmsVerifyCode）
+    sms_enabled: bool = True
+    # stub=true 时不真实发送短信，固定验证码 sms_stub_code（仅本地开发/测试使用）
+    sms_stub_enabled: bool = False
+    sms_stub_code: str = "123456"
+    sms_access_key_id: str = ""
+    sms_access_key_secret: str = ""
+    sms_sign_name: str = ""
+    sms_template_code: str = ""
+    sms_template_param: str = '{"code":"##code##","min":"5"}'
+    sms_scheme_name: str = ""
+    sms_country_code: str = "86"
+    sms_code_length: int = 6
+    sms_valid_seconds: int = 300
+    sms_interval_seconds: int = 60
+    sms_duplicate_policy: int = 1
+    sms_endpoint: str = "https://dypnsapi.aliyuncs.com/"
+
 
 @lru_cache
 def get_settings() -> Settings:

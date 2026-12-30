@@ -346,7 +346,7 @@ async def _create_document(db: AsyncSession, user_id: int, args: dict[str, Any])
 
 async def _resolve_user_email(db: AsyncSession, user_id: int) -> str:
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-    return (user.email if user else "").strip()
+    return ((user.username or user.email or user.phone) if user else "").strip()
 
 
 async def _send_email(db: AsyncSession, user_id: int, args: dict[str, Any]) -> dict[str, Any]:

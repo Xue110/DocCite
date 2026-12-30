@@ -101,7 +101,7 @@ function AdminShell({ children, user }: { children: ReactNode; user: UserInfo })
           <span className="brand-mark"><Sparkles size={20} /></span>
           <div>
             DocCite 后台
-            <span>{user.email}</span>
+            <span>{user.username || user.email || user.phone || '加载中...'}</span>
           </div>
         </div>
         <nav className="nav">
@@ -1425,7 +1425,8 @@ function UsersPage() {
   ]
   const visible = users.filter((user) => {
     const keyword = query.trim().toLowerCase()
-    const hit = !keyword || user.email.toLowerCase().includes(keyword)
+    const label = `${user.username || ''} ${user.email || ''} ${user.phone || ''}`.toLowerCase()
+    const hit = !keyword || label.includes(keyword)
     return hit && (roleFilter === 'all' || user.role === roleFilter) && (statusFilter === 'all' || user.status === statusFilter)
   })
 
@@ -1435,7 +1436,7 @@ function UsersPage() {
     try {
       const created = await api.createUser(newEmail.trim(), newPassword)
       await refresh()
-      notify(`已创建账号 ${created.email}（初始角色：普通用户）。`)
+      notify(`已创建账号 ${created.username || created.email || created.phone}（初始角色：普通用户）。`)
       setCreateOpen(false)
       setNewEmail('')
       setNewPassword('')
@@ -1452,7 +1453,7 @@ function UsersPage() {
       <PageHead icon={<Users size={22} />} title="用户管理" desc="按邮箱、角色和状态筛选用户，并调整角色或启用状态。" extra={<Button type="primary" onClick={() => setCreateOpen(true)}><UserPlus size={15} />新增用户</Button>} />
       <section className="panel admin-card stack">
         <div className="admin-toolbar">
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索邮箱" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索用户名 / 邮箱 / 手机号" />
           <SearchSelect
             value={roleFilter}
             options={[{ value: 'all', label: '全部角色' }, ...roleOptions.map((role) => ({ value: role.code, label: role.name }))]}
@@ -1473,7 +1474,7 @@ function UsersPage() {
             <thead>
               <tr>
                 <th>ID</th>
-                <th>邮箱</th>
+                <th>账号</th>
                 <th>角色</th>
                 <th>状态</th>
                 <th>调整角色</th>
@@ -1485,7 +1486,12 @@ function UsersPage() {
               {visible.map((user) => (
                 <tr key={user.id}>
                   <td>{user.id}</td>
-                  <td>{user.email}</td>
+                  <td>
+                    <div>{user.username || user.email || user.phone || `用户 ${user.id}`}</div>
+                    {(user.phone || (user.username && user.email)) && (
+                      <div className="muted">{[user.phone ? `手机 ${user.phone}` : '', user.username && user.email ? user.email : ''].filter(Boolean).join(' · ')}</div>
+                    )}
+                  </td>
                   <td><span className="status-pill">{roleOptions.find((role) => role.code === user.role)?.name || user.role}</span></td>
                   <td><span className={`status-pill ${user.status}`}>{STATUS_LABEL[user.status] || user.status}</span></td>
                   <td>
@@ -1496,7 +1502,7 @@ function UsersPage() {
                         try {
                           await api.updateUser(user.id, { role: nextRole })
                           await refresh()
-                          notify(`已将 ${user.email} 的角色更新为 ${roleOptions.find((role) => role.code === nextRole)?.name || nextRole}。`)
+                          notify(`已将 ${user.username || user.email || user.phone} 的角色更新为 ${roleOptions.find((role) => role.code === nextRole)?.name || nextRole}。`)
                         } catch (err) {
                           notify(err instanceof Error ? err.message : '更新失败', 'danger')
                         }
@@ -1509,7 +1515,7 @@ function UsersPage() {
                         const next = user.status === 'active' ? 'disabled' : 'active'
                         await api.updateUser(user.id, { status: next })
                         await refresh()
-                        notify(next === 'disabled' ? `已停用 ${user.email}。` : `已启用 ${user.email}。`)
+                        notify(next === 'disabled' ? `已停用 ${user.username || user.email || user.phone}。` : `已启用 ${user.username || user.email || user.phone}。`)
                       } catch (err) {
                         notify(err instanceof Error ? err.message : '更新失败', 'danger')
                       }
