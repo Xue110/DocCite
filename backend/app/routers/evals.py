@@ -15,11 +15,18 @@ router = APIRouter(prefix="/api", tags=["evals"])
 
 @router.get("/meta")
 async def meta() -> dict:
+    from app.services.embeddings import embedding_profile
+
+    runtime = get_runtime()
     return {
         "mock_llm": using_mock(),
-        "product": get_runtime().site_name,
-        "model": "mock-demo" if using_mock() else get_runtime().llm_model,
-        "models": ["mock-demo"] if using_mock() else (get_runtime().llm_models or [get_runtime().llm_model]),
+        "product": runtime.site_name,
+        "model": "mock-demo" if using_mock() else runtime.llm_model,
+        "models": ["mock-demo"] if using_mock() else (runtime.llm_models or [runtime.llm_model]),
+        "allow_registration": runtime.allow_registration,
+        "embedding_profile": embedding_profile(runtime),
+        "monthly_budget_yuan": runtime.monthly_budget_yuan,
+        "config_version": runtime.config_version,
         "stages": ["前台问答", "共享知识库", "后台配置", "评测与审计"],
     }
 

@@ -95,6 +95,9 @@ async def migrate_schema() -> None:
         "ALTER TABLE todos ADD COLUMN IF NOT EXISTS due_notified BOOLEAN DEFAULT FALSE",
         "ALTER TABLE todos ADD COLUMN IF NOT EXISTS due_error TEXT DEFAULT ''",
         "ALTER TABLE reminders ADD COLUMN IF NOT EXISTS channel VARCHAR(20) DEFAULT 'email'",
+        "ALTER TABLE automations ADD COLUMN IF NOT EXISTS weekdays VARCHAR(40) DEFAULT ''",
+        "ALTER TABLE automations ADD COLUMN IF NOT EXISTS month_of_year INTEGER",
+        "ALTER TABLE automations ADD COLUMN IF NOT EXISTS holiday_policy VARCHAR(20) DEFAULT 'ignore'",
     ]
     async with db.engine.begin() as conn:
         for statement in statements:
@@ -111,6 +114,17 @@ MYSQL_COLUMNS = [
     ("documents", "version", "ALTER TABLE documents ADD COLUMN version INT NOT NULL DEFAULT 1"),
     ("documents", "updated_at", "ALTER TABLE documents ADD COLUMN updated_at DATETIME NULL"),
     ("agent_runs", "parent_id", "ALTER TABLE agent_runs ADD COLUMN parent_id INT NULL"),
+    ("automations", "weekdays", "ALTER TABLE automations ADD COLUMN weekdays VARCHAR(40) NOT NULL DEFAULT ''"),
+    ("automations", "month_of_year", "ALTER TABLE automations ADD COLUMN month_of_year INT NULL"),
+    ("automations", "holiday_policy", "ALTER TABLE automations ADD COLUMN holiday_policy VARCHAR(20) NOT NULL DEFAULT 'ignore'"),
+    ("chunks", "embedding_profile", "ALTER TABLE chunks ADD COLUMN embedding_profile VARCHAR(80) NOT NULL DEFAULT 'local:hash-v1'"),
+    ("chunks", "heading_path", "ALTER TABLE chunks ADD COLUMN heading_path VARCHAR(300) NOT NULL DEFAULT ''"),
+    ("chunks", "page_no", "ALTER TABLE chunks ADD COLUMN page_no INT NULL"),
+    ("chunks", "source_url", "ALTER TABLE chunks ADD COLUMN source_url VARCHAR(500) NOT NULL DEFAULT ''"),
+    ("automations", "retry_count", "ALTER TABLE automations ADD COLUMN retry_count INT NOT NULL DEFAULT 0"),
+    ("automations", "dead_letter", "ALTER TABLE automations ADD COLUMN dead_letter TINYINT(1) NOT NULL DEFAULT 0"),
+    ("reminders", "retry_count", "ALTER TABLE reminders ADD COLUMN retry_count INT NOT NULL DEFAULT 0"),
+    ("todos", "due_retry_count", "ALTER TABLE todos ADD COLUMN due_retry_count INT NOT NULL DEFAULT 0"),
 ]
 
 
@@ -146,8 +160,27 @@ async def prepare_schema() -> None:
     if db.SessionLocal is None:
         raise RuntimeError("数据库尚未初始化")
     from app.seed import seed_system
+    from app.services.calendar_cn import load_calendar_overrides
     from app.services.runtime import load_runtime
 
     async with db.SessionLocal() as session:
         await seed_system(session)
         await load_runtime(session)
+        await load_calendar_overrides(session)
+
+    # 首次上线时把已有 agent_steps 补成可筛选的操作记录（已有记录则跳过）
+    from app.services.agent_audit import backfill_agent_actions
+
+    async with db.SessionLocal() as session:
+        await backfill_agent_actions(session)
+
+    # 向量配置或切片结构升级后自动重建过期索引
+    try:
+        from app.services.reindex import reindex_stale_documents
+
+        async with db.SessionLocal() as session:
+            await reindex_stale_documents(session)
+    except Exception as exc:  # noqa: BLE001 - 索引重建失败不阻断服务启动
+        import logging
+
+        logging.getLogger(__name__).warning("切片索引自动重建跳过：%s", exc)

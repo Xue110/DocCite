@@ -4,9 +4,15 @@ import type { EChartsOption } from 'echarts'
 import { Button, Checkbox, Input, Modal, Segmented } from 'antd'
 import { Chart } from './Chart'
 import { SearchSelect } from './SearchSelect'
+import { CategoriesPage } from './admin/CategoriesPage'
+import { AutomationsPage } from './admin/AutomationsPage'
+import { LogsPage } from './admin/LogsPage'
+import { LogScreen } from './admin/LogScreen'
+import { ConfirmDialog, EmptyRow, PageHead, Toast } from './admin/Parts'
 import {
   Activity,
   BookOpen,
+  CalendarClock,
   Camera,
   HardDrive,
   KeyRound,
@@ -15,9 +21,12 @@ import {
   Megaphone,
   MessagesSquare,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
   Sparkles,
+  Tags,
   Undo2,
+  UserPlus,
   Users,
   Zap,
 } from 'lucide-react'
@@ -29,6 +38,9 @@ import {
   type AdminOverview,
   type AdminSettings,
   type AdminUsage,
+  type AgentActionItem,
+  type AgentActionQuery,
+  type AgentActionResult,
   type AgentRun,
   type Announcement,
   type BadCase,
@@ -49,6 +61,17 @@ const SCOPE_LABEL: Record<string, string> = { shared: '共享', personal: '个�
 const ROLE_LABEL: Record<string, string> = { user: '普通用户', editor: '知识编辑', admin: '管理员' }
 const SOURCE_LABEL: Record<string, string> = { cloud: '云端供应商', local: '本地模型', custom: '自定义' }
 const STATUS_LABEL: Record<string, string> = { active: '正常', disabled: '停用' }
+const ACTION_STATUS_LABEL: Record<string, string> = {
+  requested: '已发起', executed: '执行成功', error: '执行失败', pending: '等待确认',
+  approved: '确认通过', rejected: '已拒绝', completed: '已完成', failed: '失败',
+  stopped: '已中止', info: '记录',
+}
+const ACTION_CATEGORY_LABEL: Record<string, string> = { tool: '工具操作', approval: '审批', run: '任务' }
+const ACTION_RISK_LABEL: Record<string, string> = { read: '只读', write: '写入', destructive: '删除', unknown: '未知' }
+const ACTION_DAYS: { value: number; label: string }[] = [
+  { value: 0, label: '全部时间' }, { value: 1, label: '近 1 天' },
+  { value: 7, label: '近 7 天' }, { value: 30, label: '近 30 天' },
+]
 
 const CHART_COLORS = ['#5b5bd6', '#e94560', '#0e8a73', '#b96a10', '#8b84f2', '#2a62c9']
 const CHART_TOOLTIP = {
@@ -88,17 +111,20 @@ function AdminShell({ children, user }: { children: ReactNode; user: UserInfo })
           {can(user, 'admin.vision') && <NavLink to="/admin/vision"><Camera size={16} />视觉识别服务</NavLink>}
           {can(user, 'admin.storage') && <NavLink to="/admin/storage"><HardDrive size={16} />图片存储</NavLink>}
           {can(user, 'admin.knowledge') && <NavLink to="/admin/knowledge"><BookOpen size={16} />知识库管理</NavLink>}
+          {can(user, 'admin.settings') && <NavLink to="/admin/categories"><Tags size={16} />文档分类管理</NavLink>}
           {can(user, 'admin.users') && <NavLink to="/admin/users"><Users size={16} />用户管理</NavLink>}
           {can(user, 'admin.roles') && <NavLink to="/admin/roles"><ShieldCheck size={16} />角色与权限</NavLink>}
           {can(user, 'admin.audit') && <NavLink to="/admin/audit"><MessagesSquare size={16} />会话与调用</NavLink>}
           {can(user, 'admin.ops') && <NavLink to="/admin/ops"><Activity size={16} />智能助手 / 坏例 / 反馈</NavLink>}
+          {can(user, 'admin.ops') && <NavLink to="/admin/automations"><CalendarClock size={16} />周期任务与节假日</NavLink>}
+          {can(user, 'admin.ops') && <NavLink to="/admin/logs"><ScrollText size={16} />系统日志</NavLink>}
           {can(user, 'admin.announce') && <NavLink to="/admin/announce"><Megaphone size={16} />公告</NavLink>}
           <div className="nav-label">快捷入口</div>
           <NavLink to="/home"><Undo2 size={16} />返回前台</NavLink>
         </nav>
         <div className="sidebar-foot">
           <span className="model-chip admin-chip">管理控制台</span>
-          <Button onClick={() => { clearToken(); navigate('/login') }}><LogOut size={16} />退出</Button>
+          <Button onClick={async () => { try { await api.logout() } catch { /* 吊销失败也清除本地登录态 */ } clearToken(); navigate('/login') }}><LogOut size={16} />退出</Button>
         </div>
       </aside>
       <main className="main admin-main">{children}</main>
@@ -113,56 +139,6 @@ function Denied({ code }: { code: string }) {
       <p className="muted">当前角色缺少权限：{code}</p>
     </div>
   )
-}
-
-function PageHead({ icon, title, desc, extra }: { icon: ReactNode; title: string; desc: string; extra?: ReactNode }) {
-  return (
-    <div className="admin-page-head">
-      <div>
-        <h1 className="page-title">{icon}{title}</h1>
-        <p className="muted">{desc}</p>
-      </div>
-      {extra}
-    </div>
-  )
-}
-
-function Toast({ text, tone }: { text: string; tone: 'ok' | 'danger' }) {
-  if (!text) return null
-  return <div className={`admin-toast ${tone}`} role="status">{text}</div>
-}
-
-function ConfirmDialog({
-  title,
-  body,
-  confirmText,
-  onCancel,
-  onConfirm,
-}: {
-  title: string
-  body: string
-  confirmText: string
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  return (
-    <Modal
-      open
-      centered
-      title={title}
-      onCancel={onCancel}
-      onOk={onConfirm}
-      okText={confirmText}
-      cancelText="取消"
-      okButtonProps={{ danger: true }}
-    >
-      <p className="muted">{body}</p>
-    </Modal>
-  )
-}
-
-function EmptyRow({ cols, text }: { cols: number; text: string }) {
-  return <tr><td colSpan={cols} className="admin-empty">{text}</td></tr>
 }
 
 function catalogFromSettings(form: AdminSettings): ModelCatalogItem[] {
@@ -416,6 +392,12 @@ function SettingsPage() {
         agent_max_steps: form!.agent_max_steps,
         system_prompt: form!.system_prompt,
         site_name: form!.site_name,
+        allow_registration: form!.allow_registration,
+        embedding_provider: form!.embedding_provider || 'local',
+        embedding_model: form!.embedding_model || '',
+        embedding_base_url: form!.embedding_base_url || '',
+        monthly_budget_yuan: form!.monthly_budget_yuan || 0,
+        llm_retry_max: form!.llm_retry_max ?? 2,
       })
       setForm(saved)
       setCatalog(catalogFromSettings(saved))
@@ -547,19 +529,26 @@ function SettingsPage() {
                 <th>显示名称</th>
                 <th>来源</th>
                 <th>接口地址</th>
+                <th>单价（输入 / 输出）</th>
                 <th>启用</th>
                 <th>默认</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              {visibleModels.length === 0 && <EmptyRow cols={7} text="没有匹配的模型" />}
+              {visibleModels.length === 0 && <EmptyRow cols={8} text="没有匹配的模型" />}
               {visibleModels.map((item) => (
                 <tr key={item.id}>
                   <td><code>{item.id}</code></td>
                   <td>{item.name || item.id}</td>
                   <td><span className={`status-pill ${item.source}`}>{SOURCE_LABEL[item.source] || item.source}</span></td>
                   <td className="admin-ellipsis">{item.base_url || form.llm_base_url || '-'}</td>
+                  <td>
+                    <div className="catalog-prices">
+                      <Input type="number" step="0.001" size="small" value={item.input_price_per_million ?? ''} placeholder="输入价" onChange={(e) => updateCatalog(catalog.map((row) => row.id === item.id ? { ...row, input_price_per_million: e.target.value === '' ? null : Number(e.target.value) } : row))} />
+                      <Input type="number" step="0.001" size="small" value={item.output_price_per_million ?? ''} placeholder="输出价" onChange={(e) => updateCatalog(catalog.map((row) => row.id === item.id ? { ...row, output_price_per_million: e.target.value === '' ? null : Number(e.target.value) } : row))} />
+                    </div>
+                  </td>
                   <td>
                     <Checkbox
                       className="admin-check"
@@ -642,8 +631,23 @@ function SettingsPage() {
           <label>检索条数<Input type="number" value={form.rag_top_k} onChange={(e) => setForm({ ...form, rag_top_k: Number(e.target.value) })} /></label>
           <label>拒答阈值<Input type="number" step="0.01" value={form.rag_min_score} onChange={(e) => setForm({ ...form, rag_min_score: Number(e.target.value) })} /></label>
           <label>智能助手最大步数<Input type="number" value={form.agent_max_steps} onChange={(e) => setForm({ ...form, agent_max_steps: Number(e.target.value) })} /></label>
+          <label>月度预算上限（元，0 为不限）<Input type="number" step="1" value={form.monthly_budget_yuan} onChange={(e) => setForm({ ...form, monthly_budget_yuan: Number(e.target.value) })} /></label>
+          <label>模型瞬态重试次数（0-3）<Input type="number" min={0} max={3} value={form.llm_retry_max} onChange={(e) => setForm({ ...form, llm_retry_max: Number(e.target.value) })} /></label>
         </div>
+        <div className="admin-form-grid">
+          <label>语义向量服务<SearchSelect value={form.embedding_provider || 'local'} options={[{ value: 'local', label: '本地向量（不依赖外部服务）' }, { value: 'remote', label: '远程 Embedding（OpenAI 兼容 /embeddings）' }, { value: 'auto', label: '自动（有模型时走远程）' }]} onChange={(v) => setForm({ ...form, embedding_provider: v })} /></label>
+          <label>Embedding 模型<Input value={form.embedding_model || ''} onChange={(e) => setForm({ ...form, embedding_model: e.target.value })} placeholder="例如 embedding-v1 / bge-large-zh-v1.5" /></label>
+          <label>Embedding 接口地址<Input value={form.embedding_base_url || ''} onChange={(e) => setForm({ ...form, embedding_base_url: e.target.value })} placeholder="留空则沿用 LLM Base URL" /></label>
+        </div>
+        <p className="muted">当前向量配置：<code>{form.embedding_profile || 'local:hash-v1'}</code>。切换 Embedding 模型后请在「文档分类管理」里点击「重建过期向量索引」，或直接调用后台重建接口。</p>
         <label>系统提示词<Input.TextArea value={form.system_prompt} onChange={(e) => setForm({ ...form, system_prompt: e.target.value })} /></label>
+        <div className="admin-form-grid">
+          <div className="admin-check">
+            <Checkbox checked={form.allow_registration} onChange={(e) => setForm({ ...form, allow_registration: e.target.checked })}>
+              允许前台自助注册（默认关闭，账号由管理员统一开通）
+            </Checkbox>
+          </div>
+        </div>
         <div className="admin-actions-bar">
           <Button type="primary"  disabled={busy === 'save'} onClick={saveConfig}>保存配置</Button>
           <Button disabled={busy === 'test'} onClick={async () => {
@@ -1393,6 +1397,10 @@ function UsersPage() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [toast, setToast] = useState('')
   const [tone, setTone] = useState<'ok' | 'danger'>('ok')
+  const [createOpen, setCreateOpen] = useState(false)
+  const [newEmail, setNewEmail] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [creating, setCreating] = useState(false)
 
   function notify(text: string, nextTone: 'ok' | 'danger' = 'ok') {
     setTone(nextTone)
@@ -1421,10 +1429,27 @@ function UsersPage() {
     return hit && (roleFilter === 'all' || user.role === roleFilter) && (statusFilter === 'all' || user.status === statusFilter)
   })
 
+  async function submitCreate() {
+    if (creating) return
+    setCreating(true)
+    try {
+      const created = await api.createUser(newEmail.trim(), newPassword)
+      await refresh()
+      notify(`已创建账号 ${created.email}（初始角色：普通用户）。`)
+      setCreateOpen(false)
+      setNewEmail('')
+      setNewPassword('')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '创建失败', 'danger')
+    } finally {
+      setCreating(false)
+    }
+  }
+
   return (
     <div className="admin-page">
       <Toast text={toast} tone={tone} />
-      <PageHead icon={<Users size={22} />} title="用户管理" desc="按邮箱、角色和状态筛选用户，并调整角色或启用状态。" />
+      <PageHead icon={<Users size={22} />} title="用户管理" desc="按邮箱、角色和状态筛选用户，并调整角色或启用状态。" extra={<Button type="primary" onClick={() => setCreateOpen(true)}><UserPlus size={15} />新增用户</Button>} />
       <section className="panel admin-card stack">
         <div className="admin-toolbar">
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索邮箱" />
@@ -1497,6 +1522,27 @@ function UsersPage() {
         </div>
         <p className="muted">共 {visible.length} 人，全部用户 {users.length} 人。</p>
       </section>
+      {createOpen && (
+        <Modal
+          open
+          title="新增用户"
+          footer={null}
+          onCancel={() => { if (!creating) setCreateOpen(false) }}
+          width={440}
+        >
+          <div className="stack">
+            <p className="muted">自助注册默认关闭，由管理员在这里开通账号；新账号初始角色为普通用户，创建后可在列表调整角色。</p>
+            <label>邮箱<Input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="name@company.com" /></label>
+            <label>初始密码<Input.Password value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="至少 6 位" /></label>
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <Button disabled={creating} onClick={() => setCreateOpen(false)}>取消</Button>
+              <Button type="primary" disabled={creating || !newEmail.trim() || newPassword.length < 6} onClick={() => void submitCreate()}>
+                {creating ? '创建中...' : '创建账号'}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }
@@ -1707,10 +1753,18 @@ function AuditPage() {
   const [runs, setRuns] = useState<AgentRun[]>([])
   const [runId, setRunId] = useState<number | null>(null)
   const [stepPos, setStepPos] = useState(0)
-  const [tab, setTab] = useState<'conversations' | 'usage' | 'runs'>('conversations')
+  const [tab, setTab] = useState<'conversations' | 'usage' | 'runs' | 'actions'>('conversations')
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('all')
   const [model, setModel] = useState('all')
+  const [actionRows, setActionRows] = useState<AgentActionItem[]>([])
+  const [actionTotal, setActionTotal] = useState(0)
+  const [actionFilters, setActionFilters] = useState<AgentActionResult['filters']>({
+    users: [], actions: [], statuses: [], categories: [], risks: [],
+  })
+  const [actionQuery, setActionQuery] = useState<AgentActionQuery>({ limit: 50, offset: 0 })
+  const [actionDetail, setActionDetail] = useState<AgentActionItem | null>(null)
+  const [actionLoading, setActionLoading] = useState(false)
   const [toast, setToast] = useState('')
   const [tone, setTone] = useState<'ok' | 'danger'>('ok')
 
@@ -1719,11 +1773,32 @@ function AuditPage() {
     setToast(text)
   }
 
+  function patchActionQuery(patch: AgentActionQuery, resetPage = true) {
+    setActionQuery((prev) => ({ ...prev, ...patch, offset: resetPage ? 0 : patch.offset ?? prev.offset }))
+  }
+
   useEffect(() => {
     Promise.all([api.adminConversations(), api.adminUsage(), api.adminAgentRuns()])
       .then(([conv, logs, agentRuns]) => { setConversations(conv); setUsage(logs); setRuns(agentRuns) })
       .catch((err) => notify(err instanceof Error ? err.message : '审计数据加载失败', 'danger'))
   }, [])
+  // 操作记录在服务端筛选/分页，筛选条件变化（含关键词输入停顿）后自动重新拉取
+  useEffect(() => {
+    let alive = true
+    const timer = window.setTimeout(() => {
+      setActionLoading(true)
+      api.adminAgentActions(actionQuery)
+        .then((res) => {
+          if (!alive) return
+          setActionRows(res.items)
+          setActionTotal(res.total)
+          setActionFilters(res.filters)
+        })
+        .catch((err) => { if (alive) notify(err instanceof Error ? err.message : '操作记录加载失败', 'danger') })
+        .finally(() => { if (alive) setActionLoading(false) })
+    }, 250)
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [actionQuery])
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(''), 3200)
@@ -1746,22 +1821,24 @@ function AuditPage() {
   return (
     <div className="admin-page">
       <Toast text={toast} tone={tone} />
-      <PageHead icon={<MessagesSquare size={22} />} title="会话与调用" desc="按用户、类型和模型查看最近会话与调用记录。" />
+      <PageHead icon={<MessagesSquare size={22} />} title="会话与调用" desc="按用户、类型和模型查看会话与调用，并检索智能助手的每一次操作。" />
       <section className="panel admin-card stack">
         <Segmented
           className="admin-tabs"
           value={tab}
           onChange={(value) => {
-            const next = value as 'conversations' | 'usage' | 'runs'
+            const next = value as 'conversations' | 'usage' | 'runs' | 'actions'
             setTab(next)
-            notify(next === 'conversations' ? '已切换到会话列表。' : next === 'usage' ? '已切换到调用记录。' : '已切换到助手回放。')
+            notify(`已切换到${next === 'conversations' ? '会话列表' : next === 'usage' ? '调用记录' : next === 'runs' ? '助手回放' : '助手操作记录'}。`)
           }}
           options={[
             { value: 'conversations', label: '会话记录' },
             { value: 'usage', label: '调用记录' },
             { value: 'runs', label: '助手回放' },
+            { value: 'actions', label: '助手操作记录' },
           ]}
         />
+        {tab !== 'actions' && (
         <div className="admin-toolbar">
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tab === 'conversations' ? '搜索用户或会话标题' : '搜索用户、模型或类型'} />
           {tab === 'usage' && (
@@ -1779,6 +1856,66 @@ function AuditPage() {
             </>
           )}
         </div>
+        )}
+        {tab === 'actions' && (
+          <div className="admin-action-filters">
+            <div className="admin-toolbar">
+              <SearchSelect
+                value={actionQuery.user_id ?? ''}
+                placeholder="全部用户"
+                options={[{ value: '', label: '全部用户' }, ...actionFilters.users.map((item) => ({ value: item.id, label: item.email }))]}
+                onChange={(value) => patchActionQuery({ user_id: Number(value) || null })}
+              />
+              <SearchSelect
+                value={actionQuery.action || 'all'}
+                placeholder="全部操作"
+                options={[{ value: 'all', label: '全部操作' }, ...actionFilters.actions.map((item) => ({ value: item.value, label: item.label }))]}
+                onChange={(value) => patchActionQuery({ action: value === 'all' ? '' : String(value) })}
+              />
+              <SearchSelect
+                value={actionQuery.status || 'all'}
+                options={[{ value: 'all', label: '全部状态' }, ...actionFilters.statuses.map((item) => ({ value: item.value, label: item.label }))]}
+                onChange={(value) => patchActionQuery({ status: value === 'all' ? '' : String(value) })}
+              />
+              <SearchSelect
+                value={actionQuery.category || 'all'}
+                options={[{ value: 'all', label: '全部类型' }, ...actionFilters.categories.map((item) => ({ value: item.value, label: item.label }))]}
+                onChange={(value) => patchActionQuery({ category: value === 'all' ? '' : String(value) })}
+              />
+              <SearchSelect
+                value={actionQuery.risk || 'all'}
+                options={[{ value: 'all', label: '全部风险' }, ...actionFilters.risks.map((item) => ({ value: item.value, label: item.label }))]}
+                onChange={(value) => patchActionQuery({ risk: value === 'all' ? '' : String(value) })}
+              />
+              <SearchSelect
+                value={actionQuery.days ?? 0}
+                options={ACTION_DAYS.map((item) => ({ value: item.value, label: item.label }))}
+                onChange={(value) => patchActionQuery({ days: Number(value) || 0 })}
+              />
+              <Input
+                value={actionQuery.keyword || ''}
+                onChange={(e) => patchActionQuery({ keyword: e.target.value })}
+                placeholder="搜索任务目标 / 操作 / 用户"
+              />
+            </div>
+            <div className="admin-action-pager">
+              <span className="muted">
+                共 {actionTotal} 条操作记录 · 第 {Math.floor((actionQuery.offset || 0) / (actionQuery.limit || 50)) + 1} / {Math.max(1, Math.ceil(actionTotal / (actionQuery.limit || 50)))} 页
+                {actionLoading ? ' · 加载中…' : ''}
+              </span>
+              <div className="row">
+                <Button
+                  disabled={actionLoading || (actionQuery.offset || 0) <= 0}
+                  onClick={() => patchActionQuery({ offset: Math.max(0, (actionQuery.offset || 0) - (actionQuery.limit || 50)) }, false)}
+                >上一页</Button>
+                <Button
+                  disabled={actionLoading || (actionQuery.offset || 0) + (actionQuery.limit || 50) >= actionTotal}
+                  onClick={() => patchActionQuery({ offset: (actionQuery.offset || 0) + (actionQuery.limit || 50) }, false)}
+                >下一页</Button>
+              </div>
+            </div>
+          </div>
+        )}
         {tab === 'conversations' ? (
           <div className="admin-table-wrap">
             <table className="admin-table">
@@ -1830,7 +1967,7 @@ function AuditPage() {
               </tbody>
             </table>
           </div>
-        ) : (
+        ) : tab === 'runs' ? (
           <div className="admin-replay">
             <SearchSelect
               value={runId ?? ''}
@@ -1869,9 +2006,53 @@ function AuditPage() {
               <p className="muted">选择一条任务后可逐步回放：目标、工具调用参数、工具结果、审批与最终答复都在步骤记录里。</p>
             )}
           </div>
+        ) : (
+          <div className="admin-table-wrap">
+            <table className="admin-table admin-action-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>时间</th><th>用户</th><th>所属任务</th>
+                  <th>操作</th><th>类型</th><th>风险</th><th>状态</th><th>详情</th>
+                </tr>
+              </thead>
+              <tbody>
+                {actionRows.length === 0 && <EmptyRow cols={9} text={actionLoading ? '正在加载…' : '没有匹配的操作记录'} />}
+                {actionRows.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.id}</td>
+                    <td>{formatTime(item.created_at)}</td>
+                    <td>{item.email}</td>
+                    <td title={item.goal}>{item.run_id ? `#${item.run_id} ` : ''}{(item.goal || '—').slice(0, 28)}</td>
+                    <td><span className="status-pill">{item.action_label || item.action}</span><span className="muted admin-action-code">{item.action}</span></td>
+                    <td>{ACTION_CATEGORY_LABEL[item.category] || item.category}</td>
+                    <td>{item.risk ? (ACTION_RISK_LABEL[item.risk] || item.risk) : '—'}</td>
+                    <td><span className={`status-pill ${item.status === 'error' || item.status === 'failed' ? 'danger' : ''}`}>{ACTION_STATUS_LABEL[item.status] || item.status}</span></td>
+                    <td><Button size="small" onClick={() => setActionDetail(item)}>查看</Button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
+        <Modal
+          open={!!actionDetail}
+          title={actionDetail ? `操作 #${actionDetail.id} · ${actionDetail.action_label || actionDetail.action}` : '操作详情'}
+          footer={null}
+          onCancel={() => setActionDetail(null)}
+          width={640}
+        >
+          {actionDetail && (
+            <div className="stack">
+              <p className="muted">
+                {actionDetail.email} · {formatTime(actionDetail.created_at)} · 任务 #{actionDetail.run_id ?? '—'}{actionDetail.step_id ? ` · 步骤 ${actionDetail.step_id}` : ''}
+              </p>
+              <p><strong>任务目标：</strong>{actionDetail.goal || '—'}</p>
+              <pre className="admin-action-detail">{JSON.stringify(actionDetail.detail, null, 2)}</pre>
+            </div>
+          )}
+        </Modal>
         <p className="muted">
-          {tab === 'conversations' ? `共 ${visibleConversations.length} 条会话` : tab === 'usage' ? `共 ${visibleUsage.length} 条调用` : `共 ${runs.length} 条助手任务`}
+          {tab === 'conversations' ? `共 ${visibleConversations.length} 条会话` : tab === 'usage' ? `共 ${visibleUsage.length} 条调用` : tab === 'runs' ? `共 ${runs.length} 条助手任务` : `共 ${actionTotal} 条助手操作记录（全部用户）`}
         </p>
       </section>
     </div>
@@ -1974,8 +2155,12 @@ function AnnouncePage() {
 
 export function AdminApp({ user }: { user: UserInfo }) {
   const path = useLocation().pathname
+  if (path.startsWith('/admin/logs/screen')) {
+    return can(user, 'admin.ops') ? <LogScreen /> : <AdminShell user={user}><Denied code="admin.ops" /></AdminShell>
+  }
   let page: ReactNode = <Denied code="admin.overview" />
   if (path.startsWith('/admin/settings')) page = can(user, 'admin.settings') ? <SettingsPage /> : <Denied code="admin.settings" />
+  else if (path.startsWith('/admin/categories')) page = can(user, 'admin.settings') ? <CategoriesPage /> : <Denied code="admin.settings" />
   else if (path.startsWith('/admin/vision')) page = can(user, 'admin.vision') ? <VisionAdminPage /> : <Denied code="admin.vision" />
   else if (path.startsWith('/admin/storage')) page = can(user, 'admin.storage') ? <StorageAdminPage /> : <Denied code="admin.storage" />
   else if (path.startsWith('/admin/knowledge')) page = can(user, 'admin.knowledge') ? <KnowledgeAdminPage /> : <Denied code="admin.knowledge" />
@@ -1983,6 +2168,8 @@ export function AdminApp({ user }: { user: UserInfo }) {
   else if (path.startsWith('/admin/roles')) page = can(user, 'admin.roles') ? <RolesPage /> : <Denied code="admin.roles" />
   else if (path.startsWith('/admin/audit')) page = can(user, 'admin.audit') ? <AuditPage /> : <Denied code="admin.audit" />
   else if (path.startsWith('/admin/ops')) page = can(user, 'admin.ops') ? <OpsPage /> : <Denied code="admin.ops" />
+  else if (path.startsWith('/admin/automations')) page = can(user, 'admin.ops') ? <AutomationsPage /> : <Denied code="admin.ops" />
+  else if (path.startsWith('/admin/logs')) page = can(user, 'admin.ops') ? <LogsPage /> : <Denied code="admin.ops" />
   else if (path.startsWith('/admin/announce')) page = can(user, 'admin.announce') ? <AnnouncePage /> : <Denied code="admin.announce" />
   else if (can(user, 'admin.overview')) page = <OverviewPage />
   else if (can(user, 'admin.knowledge')) page = <KnowledgeAdminPage />

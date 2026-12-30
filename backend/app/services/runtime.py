@@ -35,6 +35,7 @@ class RuntimeConfig:
     agent_max_steps: int
     system_prompt: str
     site_name: str
+    allow_registration: bool = False
     llm_cheap_model: str = ""
     llm_cheap_input_price_per_million: float = 1.0
     llm_cheap_output_price_per_million: float = 2.0
@@ -59,9 +60,16 @@ class RuntimeConfig:
     smtp_from: str = ""
     smtp_security: str = "ssl"
     webhook_url: str = ""
+    embedding_provider: str = "local"
+    embedding_model: str = ""
+    embedding_base_url: str = ""
+    monthly_budget_yuan: float = 0.0
+    llm_retry_max: int = 2
+    config_version: int = 0
 
 
 _runtime: RuntimeConfig | None = None
+_config_version: int = 0
 
 
 def _from_env() -> RuntimeConfig:
@@ -86,6 +94,7 @@ def _from_env() -> RuntimeConfig:
         agent_max_steps=settings.agent_max_steps,
         system_prompt=DEFAULT_PROMPT,
         site_name=settings.app_name,
+        allow_registration=settings.allow_registration,
         vision_engine=settings.vision_engine,
         vision_model=settings.vision_model,
         baidu_vision_api_key=settings.baidu_vision_api_key,
@@ -103,6 +112,11 @@ def _from_env() -> RuntimeConfig:
         smtp_from=settings.smtp_from,
         smtp_security=settings.smtp_security,
         webhook_url=settings.webhook_url,
+        embedding_provider=settings.embedding_provider,
+        embedding_model=settings.embedding_model,
+        embedding_base_url=settings.embedding_base_url,
+        monthly_budget_yuan=settings.monthly_budget_yuan,
+        llm_retry_max=settings.llm_retry_max,
     )
 
 
@@ -157,6 +171,9 @@ def normalize_catalog(raw: str, models: list[str], default: str, base_url: str) 
                     "source": source,
                     "base_url": str(item.get("base_url") or "").strip(),
                     "enabled": bool(item.get("enabled", model_id in models)),
+                    "input_price_per_million": item.get("input_price_per_million"),
+                    "cached_input_price_per_million": item.get("cached_input_price_per_million"),
+                    "output_price_per_million": item.get("output_price_per_million"),
                 }
             else:
                 continue
@@ -253,8 +270,55 @@ def is_cheap_model(model: str | None) -> bool:
     return bool(cheap and model == cheap and cheap != runtime.llm_model)
 
 
+def price_for_model(model: str | None) -> tuple[float, float, float]:
+    """按模型目录返回 (输入单价, 缓存输入单价, 输出单价)，单位元/百万 tokens。
+
+    目录里带单价的条目优先；未填单价时回退到「便宜模型 / 默认模型」两档口径。
+    """
+    runtime = get_runtime()
+    cheap = (runtime.llm_cheap_model or "").strip()
+    fallback_input = runtime.llm_cheap_input_price_per_million if cheap and model == cheap else runtime.llm_input_price_per_million
+    fallback_output = runtime.llm_cheap_output_price_per_million if cheap and model == cheap else runtime.llm_output_price_per_million
+    cached_price = runtime.llm_cached_input_price_per_million
+    if model:
+        for entry in runtime.llm_model_catalog:
+            if str(entry.get("id") or "") != model:
+                continue
+            try:
+                input_price = float(entry.get("input_price_per_million") or fallback_input)
+                output_price = float(entry.get("output_price_per_million") or fallback_output)
+                cached = float(entry.get("cached_input_price_per_million") or cached_price)
+                return input_price, cached, output_price
+            except (TypeError, ValueError):
+                break
+    return fallback_input, cached_price, fallback_output
+
+
+def next_config_version() -> int:
+    global _config_version
+    _config_version += 1
+    return _config_version
+
+
+async def sync_runtime_if_changed(db: AsyncSession) -> bool:
+    """多进程配置同步：发现 SystemSetting 中的版本号变化就重新加载运行时配置。"""
+    global _config_version
+    result = await db.execute(select(SystemSetting).where(SystemSetting.key == "config_version"))
+    row = result.scalar_one_or_none()
+    try:
+        version = int(row.value) if row and row.value else 0
+    except (TypeError, ValueError):
+        version = 0
+    if version == _config_version and _runtime is not None:
+        return False
+    values = {item.key: item.value for item in (await db.execute(select(SystemSetting))).scalars()}
+    apply_runtime(values)
+    _config_version = version
+    return True
+
+
 def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
-    global _runtime
+    global _runtime, _config_version
     base = _from_env()
     model_name = _pick(values, "llm_model", base.llm_model) or base.llm_model
     base_url = _pick(values, "llm_base_url", base.llm_base_url) or base.llm_base_url
@@ -292,6 +356,7 @@ def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
         agent_max_steps=int(float(values.get("agent_max_steps") or base.agent_max_steps)),
         system_prompt=values.get("system_prompt") or base.system_prompt,
         site_name=values.get("site_name") or base.site_name,
+        allow_registration=str(values.get("allow_registration", base.allow_registration)).lower() in {"1", "true", "yes", "on"},
         vision_engine=_pick(values, "vision_engine", base.vision_engine) or "auto",
         vision_model=_pick(values, "vision_model", base.vision_model),
         baidu_vision_api_key=_pick(values, "baidu_vision_api_key", base.baidu_vision_api_key),
@@ -309,7 +374,14 @@ def apply_runtime(values: dict[str, str]) -> RuntimeConfig:
         smtp_from=_pick(values, "smtp_from", base.smtp_from),
         smtp_security=_pick(values, "smtp_security", base.smtp_security) or "ssl",
         webhook_url=_pick(values, "webhook_url", base.webhook_url),
+        embedding_provider=_pick(values, "embedding_provider", base.embedding_provider) or "local",
+        embedding_model=_pick(values, "embedding_model", base.embedding_model),
+        embedding_base_url=_pick(values, "embedding_base_url", base.embedding_base_url),
+        monthly_budget_yuan=float(values.get("monthly_budget_yuan") or base.monthly_budget_yuan),
+        llm_retry_max=max(0, min(3, int(float(values.get("llm_retry_max") or base.llm_retry_max)))),
+        config_version=int(float(values.get("config_version") or 0)),
     )
+    _config_version = _runtime.config_version
     return _runtime
 
 
@@ -355,6 +427,7 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         "agent_max_steps": str(current.agent_max_steps),
         "system_prompt": current.system_prompt,
         "site_name": current.site_name,
+        "allow_registration": "true" if current.allow_registration else "false",
         "vision_engine": current.vision_engine,
         "vision_model": current.vision_model,
         "baidu_vision_api_key": current.baidu_vision_api_key,
@@ -372,6 +445,12 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
         "smtp_from": current.smtp_from,
         "smtp_security": current.smtp_security,
         "webhook_url": current.webhook_url,
+        "embedding_provider": current.embedding_provider,
+        "embedding_model": current.embedding_model,
+        "embedding_base_url": current.embedding_base_url,
+        "monthly_budget_yuan": str(current.monthly_budget_yuan),
+        "llm_retry_max": str(current.llm_retry_max),
+        "config_version": str(current.config_version + 1),
     }
     SECRET_KEYS = {
         "llm_api_key",
@@ -412,6 +491,8 @@ async def save_settings(db: AsyncSession, payload: dict[str, str]) -> RuntimeCon
 
 
 def public_settings() -> dict:
+    from app.services.embeddings import embedding_profile
+
     runtime = get_runtime()
     return {
         "llm_api_key_masked": mask_secret(runtime.llm_api_key),
@@ -435,6 +516,7 @@ def public_settings() -> dict:
         "agent_max_steps": runtime.agent_max_steps,
         "system_prompt": runtime.system_prompt,
         "site_name": runtime.site_name,
+        "allow_registration": runtime.allow_registration,
         "mock_llm": not runtime.llm_api_key.strip(),
         "vision_engine": runtime.vision_engine,
         "vision_model": runtime.vision_model,
@@ -462,4 +544,11 @@ def public_settings() -> dict:
         "smtp_configured": bool(runtime.smtp_host.strip() and runtime.smtp_from.strip()),
         "webhook_url_masked": mask_secret(runtime.webhook_url),
         "webhook_configured": bool(runtime.webhook_url.strip()),
+        "embedding_provider": runtime.embedding_provider,
+        "embedding_model": runtime.embedding_model,
+        "embedding_base_url": runtime.embedding_base_url,
+        "embedding_profile": embedding_profile(runtime),
+        "monthly_budget_yuan": runtime.monthly_budget_yuan,
+        "llm_retry_max": runtime.llm_retry_max,
+        "config_version": runtime.config_version,
     }

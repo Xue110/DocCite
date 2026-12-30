@@ -1,10 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import {
+  BookOpen,
   Bot,
   Bookmark,
+  CalendarDays,
   Camera,
   Check,
+  ClipboardList,
+  CloudUpload,
+  FileCode,
+  FolderOpen,
+  GraduationCap,
   ChevronDown,
   ChevronRight,
   CircleCheck,
@@ -21,12 +28,12 @@ import {
   Library,
   ListTodo,
   LoaderCircle,
-  LogOut,
   MessageSquare,
   Pencil,
   Plus,
   Quote,
   RotateCcw,
+  Scale,
   Search,
   Send,
   Shield,
@@ -34,6 +41,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  TrendingUp,
   Upload,
   UploadCloud,
   UserPlus,
@@ -41,8 +49,9 @@ import {
   Wrench,
   X,
   Zap,
+  type LucideIcon,
 } from 'lucide-react'
-import { Button, Checkbox, Input, Modal, Segmented } from 'antd'
+import { Button, Checkbox, Input, Modal, Segmented, message } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { AdminApp } from './admin'
 import { SearchSelect } from './SearchSelect'
@@ -50,21 +59,24 @@ import VisionPage from './Vision'
 import VisionHistoryPage from './VisionHistory'
 import { Markdown } from './Markdown'
 import { References } from './References'
+import { EmptyState, SkeletonList } from './States'
+import { AuthPage, Shell } from './AppChrome'
+import { useAbortController } from './hooks'
 import {
   api,
-  can,
   canAdmin,
   clearToken,
   getToken,
-  setToken,
   streamChat,
   type AgentRun,
   type Announcement,
   type AutomationItem,
   type BadCase,
+  type CategoryResponse,
   type ChunkItem,
   type ContactItem,
   type Conversation,
+  type DocumentCategory,
   type DocumentItem,
   type DocumentShareItem,
   type DocumentVersionItem,
@@ -113,147 +125,6 @@ function loadMessageMeta(): Record<number, MessageMeta> {
   } catch {
     return {}
   }
-}
-
-function AuthPage() {
-  const navigate = useNavigate()
-  const [email, setEmail] = useState('demo@example.com')
-  const [password, setPassword] = useState('demo1234')
-  const [mode, setMode] = useState<'login' | 'register'>('login')
-  const [portal, setPortal] = useState<'user' | 'admin'>('user')
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault()
-    setLoading(true)
-    setError('')
-    try {
-      const result = mode === 'register' ? await api.register(email, password) : await api.login(email, password)
-      setToken(result.access_token)
-      const me = await api.me()
-      if (portal === 'admin' && !canAdmin(me)) {
-        clearToken()
-        throw new Error('这个账号没有后台权限')
-      }
-      navigate(canAdmin(me) && portal === 'admin' ? '/admin' : '/home')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '登录失败')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return (
-    <div className="auth-wrap">
-      <div className="auth-layout">
-        <section className="auth-showcase">
-          <div className="brand">
-            <span className="brand-mark"><Sparkles size={21} /></span>
-            <div>DocCite<span>Enterprise Knowledge Platform</span></div>
-          </div>
-          <div>
-            <span className="auth-showcase-kicker"><Sparkles size={13} /> 企业文档问答平台</span>
-            <h2>让每一份知识<br />都能被准确回答</h2>
-            <p className="auth-showcase-lead">
-              统一检索共享与个人文档，回答可溯源到原文段落；模型、权限与调用审计集中在后台治理。
-            </p>
-            <div className="auth-feature-list">
-              <div className="auth-feature"><Check size={15} /> 引用可回原文，回答有据可查</div>
-              <div className="auth-feature"><Shield size={15} /> 个人文档隔离，后台按权限码控制</div>
-              <div className="auth-feature"><Bot size={15} /> 智能助手，写入动作先确认</div>
-            </div>
-          </div>
-          <div className="auth-showcase-foot">DocCite · 员工工作台 &amp; 管理控制台</div>
-        </section>
-        <section className="auth-form-side">
-          <form className="panel auth-card stack" onSubmit={onSubmit}>
-            <div>
-              <p className="eyebrow">Welcome back</p>
-              <h1 className="auth-heading">{portal === 'admin' ? '管理控制台登录' : '登录工作台'}</h1>
-              <p className="auth-sub">使用企业账号继续，或切换下方入口。</p>
-            </div>
-            <Segmented
-              block
-              className="auth-portal-tabs"
-              value={portal}
-              onChange={(value) => {
-                const next = value as 'user' | 'admin'
-                setPortal(next)
-                setEmail(next === 'user' ? 'demo@example.com' : 'admin@example.com')
-                setPassword(next === 'user' ? 'demo1234' : 'admin1234')
-                setMode('login')
-              }}
-              options={[
-                { value: 'user', label: <span className="auth-portal-option"><Home size={15} />前台登录</span> },
-                { value: 'admin', label: <span className="auth-portal-option"><Shield size={15} />后台登录</span> },
-              ]}
-            />
-            <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="邮箱" />
-            <Input.Password value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码，至少 6 位" />
-            {error && <div className="auth-error">{error}</div>}
-            <Button type="primary" className="auth-primary"  disabled={loading}><Sparkles size={16} />{loading ? '处理中...' : mode === 'register' ? '注册并进入' : '登录'}</Button>
-            {portal === 'user' && (
-              <Button onClick={() => setMode(mode === 'register' ? 'login' : 'register')}>
-                {mode === 'register' ? '已有账号，去登录' : '没有账号，去注册'}
-              </Button>
-            )}
-            <div className="auth-demo">
-              <span className="auth-demo-label">演示账号 · 点击填入</span>
-              <div className="auth-demo-accounts">
-                <button type="button" onClick={() => { setPortal('user'); setEmail('demo@example.com'); setPassword('demo1234'); setMode('login') }}>demo 员工</button>
-                <button type="button" onClick={() => { setPortal('user'); setEmail('editor@example.com'); setPassword('editor1234'); setMode('login') }}>editor 编辑</button>
-                <button type="button" onClick={() => { setPortal('admin'); setEmail('admin@example.com'); setPassword('admin1234'); setMode('login') }}>admin 管理员</button>
-              </div>
-            </div>
-          </form>
-        </section>
-      </div>
-    </div>
-  )
-}
-
-function Shell({ children, user }: { children: ReactNode; user: UserInfo | null }) {
-  const navigate = useNavigate()
-  const [mock, setMock] = useState(false)
-  const [model, setModel] = useState('')
-
-  useEffect(() => {
-    api.meta().then((meta) => {
-      setMock(meta.mock_llm)
-      setModel(meta.model)
-    }).catch(() => undefined)
-  }, [])
-
-  return (
-    <div className="app-shell user-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark"><Sparkles size={20} /></span>
-          <div>
-            DocCite
-            <span>{user?.email || '加载中...'}</span>
-          </div>
-        </div>
-        <nav className="nav">
-          <div className="nav-label">工作空间</div>
-          {can(user, 'portal.home') && <NavLink to="/home"><Home size={16} />首页</NavLink>}
-          {can(user, 'chat.use') && <NavLink to="/chat"><MessageSquare size={16} />智能问答</NavLink>}
-          {can(user, 'vision.use') && <NavLink to="/vision"><Camera size={16} />视觉助手</NavLink>}
-          {can(user, 'knowledge.ask') && <NavLink to="/knowledge"><Library size={16} />知识问答</NavLink>}
-          {can(user, 'docs.manage') && <NavLink to="/docs"><FileText size={16} />我的文档</NavLink>}
-          {can(user, 'agent.use') && <NavLink to="/agent"><Bot size={16} />智能助手</NavLink>}
-          {can(user, 'evals.view') && <NavLink to="/evals"><Gauge size={16} />评测与费用</NavLink>}
-          {canAdmin(user) && <><div className="nav-label">系统管理</div><NavLink to="/admin"><Shield size={16} />管理后台</NavLink></>}
-        </nav>
-        <div className="sidebar-foot">
-          <span className="model-chip">{mock ? '演示模型' : model || '真实模型'}</span>
-          <Button onClick={() => { clearToken(); navigate('/login') }}><LogOut size={16} />退出</Button>
-        </div>
-      </aside>
-      <main className="main user-main">{children}</main>
-    </div>
-  )
 }
 
 function HomePage() {
@@ -344,7 +215,7 @@ function ChatPage() {
   const [visionError, setVisionError] = useState('')
   const [dragging, setDragging] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
+  const abortRef = useAbortController()
   const logRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<TextAreaRef>(null)
   const noticeTimer = useRef<number | null>(null)
@@ -571,6 +442,11 @@ function ChatPage() {
             setStatus('streaming')
             setDraft((prev) => prev + event.content)
           }
+          if (event.type === 'reset') {
+            setDraft('')
+            setStatus('streaming')
+            setError('')
+          }
           if (event.type === 'error') {
             setStatus('error')
             setError(event.message)
@@ -661,7 +537,7 @@ function ChatPage() {
             <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索会话" />
           </label>
           <div className="conv-list">
-            {visibleConversations.length === 0 && <p className="muted empty-rail">{conversations.length === 0 ? '还没有会话' : '没有匹配的会话'}</p>}
+            {visibleConversations.length === 0 && <EmptyState title={conversations.length === 0 ? '还没有会话' : '没有匹配的会话'} />}
             {visibleConversations.map((item) => (
               <div key={item.id} className={`conv-item ${activeId === item.id ? 'active' : ''}`}>
                 {editingId === item.id ? (
@@ -726,9 +602,6 @@ function ChatPage() {
                       <div className="bubble-foot">
                         {(meta?.latency_ms ?? item.latency_ms) ? (
                           <span className="bubble-metric"><Clock3 size={12} />{formatAnswerTime((meta?.latency_ms ?? item.latency_ms) || 0)}</span>
-                        ) : null}
-                        {meta?.prompt_tokens ? (
-                          <span className="bubble-metric">{(meta.prompt_tokens || 0) + (meta.completion_tokens || 0)} tokens</span>
                         ) : null}
                         <div className="bubble-actions">
                           <button type="button" className="bubble-action" title="引用这条消息" onClick={() => addQuote(item.content, '助手')}><Quote size={12} />引用</button>
@@ -1132,20 +1005,51 @@ function KnowledgePage() {
   )
 }
 
+const CATEGORY_ICON_MAP: Record<string, LucideIcon> = {
+  book: BookOpen,
+  shield: Shield,
+  code: FileCode,
+  clipboard: ClipboardList,
+  calendar: CalendarDays,
+  graduation: GraduationCap,
+  users: Users,
+  trending: TrendingUp,
+  scale: Scale,
+  help: MessageSquare,
+  folder: FolderOpen,
+}
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+function pickUploadFile(file: File | undefined, apply: (file: File) => void) {
+  if (!file) return
+  if (file.size > MAX_UPLOAD_BYTES) {
+    message.error('文件超过 10MB 上限，请压缩或拆分后再上传')
+    return
+  }
+  apply(file)
+}
+
 function DocsPage() {
   const navigate = useNavigate()
   const [docs, setDocs] = useState<DocumentItem[]>([])
   const [chunksByDoc, setChunksByDoc] = useState<Record<number, ChunkItem[]>>({})
   const [expandedId, setExpandedId] = useState<number | undefined>()
-  const [category, setCategory] = useState('个人资料')
   const [keyword, setKeyword] = useState('')
+  const [docsLoading, setDocsLoading] = useState(true)
   const [scope, setScope] = useState<'all' | 'shared' | 'personal'>('all')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [error, setError] = useState('')
-  const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [categoryInfo, setCategoryInfo] = useState<CategoryResponse | null>(null)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [uploadSource, setUploadSource] = useState<'file' | 'url'>('file')
+  const [uploadPick, setUploadPick] = useState<File | null>(null)
+  const [uploadCategory, setUploadCategory] = useState('个人资料')
+  const [customCategory, setCustomCategory] = useState('')
+  const [uploadBusy, setUploadBusy] = useState(false)
+  const [uploadDragging, setUploadDragging] = useState(false)
   const [urlInput, setUrlInput] = useState('')
-  const [importingUrl, setImportingUrl] = useState(false)
   const [shareDoc, setShareDoc] = useState<DocumentItem | null>(null)
   const [shareList, setShareList] = useState<DocumentShareItem[]>([])
   const [sharePick, setSharePick] = useState<string[]>([])
@@ -1159,47 +1063,79 @@ function DocsPage() {
   const [overwriteNote, setOverwriteNote] = useState('')
   const [overwriteFile, setOverwriteFile] = useState<File | null>(null)
   const [versionBusy, setVersionBusy] = useState(false)
-  const fileRef = useRef<HTMLInputElement | null>(null)
+  const uploadFileRef = useRef<HTMLInputElement | null>(null)
   const overwriteFileRef = useRef<HTMLInputElement | null>(null)
 
-  async function refresh() { setDocs(await api.documents()) }
-  useEffect(() => { refresh().catch((err) => setError(err.message)) }, [])
+  async function refresh() {
+    try { setDocs(await api.documents()) } finally { setDocsLoading(false) }
+  }
+  async function refreshCategories() {
+    try { setCategoryInfo(await api.categories()) } catch { /* 分类加载失败不阻塞上传 */ }
+  }
+  useEffect(() => {
+    refresh().catch((err) => setError(err.message))
+    void refreshCategories()
+  }, [])
 
-  async function uploadFile(file?: File) {
-    if (!file || uploading) return
-    setUploading(true)
+  const categoryRows: DocumentCategory[] = useMemo(() => {
+    const rows = [...(categoryInfo?.categories ?? [])]
+    const defaultRow: DocumentCategory = {
+      name: '个人资料', description: '个人上传资料的默认分类', icon: 'folder', tone: 'indigo', count: 0, standard: false,
+    }
+    // 默认分类放在最前，打开弹窗就能看到当前选中的卡片
+    return [defaultRow, ...rows.filter((item) => item.name !== '个人资料')]
+  }, [categoryInfo])
+  const chosenCategory = customCategory.trim() || uploadCategory
+  const toneOf = (name?: string) => categoryRows.find((item) => item.name === (name || '未分类'))?.tone || 'slate'
+
+  function openUpload(file?: File, source: 'file' | 'url' = 'file') {
+    if (file && file.size > MAX_UPLOAD_BYTES) {
+      message.error('文件超过 10MB 上限，请压缩或拆分后再上传')
+      return
+    }
+    setError('')
+    setUploadSource(source)
+    if (file) setUploadPick(file)
+    setUploadOpen(true)
+    void refreshCategories()
+  }
+
+  async function showCreated(created: DocumentItem) {
+    await refresh()
+    setExpandedId(created.id)
+    setChunksByDoc((prev) => ({ ...prev, [created.id]: [] }))
+    const rows = await api.chunks(created.id)
+    setChunksByDoc((prev) => ({ ...prev, [created.id]: rows }))
+  }
+
+  async function submitUpload() {
+    const name = chosenCategory
+    const url = urlInput.trim()
+    if (uploadBusy || !name) return
+    if (uploadSource === 'file' && !uploadPick) return
+    if (uploadSource === 'file' && uploadPick && uploadPick.size > MAX_UPLOAD_BYTES) {
+      message.error('文件超过 10MB 上限，请压缩或拆分后再上传')
+      return
+    }
+    if (uploadSource === 'url' && !url) return
+    setUploadBusy(true)
     setError('')
     try {
-      const created = await api.upload(file, category)
-      await refresh()
-      setExpandedId(created.id)
-      setChunksByDoc((prev) => ({ ...prev, [created.id]: [] }))
-      const rows = await api.chunks(created.id)
-      setChunksByDoc((prev) => ({ ...prev, [created.id]: rows }))
+      const created = uploadSource === 'file' && uploadPick
+        ? await api.upload(uploadPick, name)
+        : await api.ingestUrl(url, name)
+      await showCreated(created)
+      await refreshCategories()
+      message.success(`已把《${created.filename}》加入「${name}」`)
+      setUploadOpen(false)
+      setUploadPick(null)
+      setUrlInput('')
+      setCustomCategory('')
+      if (uploadFileRef.current) uploadFileRef.current.value = ''
     } catch (err) {
       setError(err instanceof Error ? err.message : '上传失败')
     } finally {
-      setUploading(false)
-    }
-  }
-
-  async function importUrl() {
-    const url = urlInput.trim()
-    if (!url || importingUrl) return
-    setImportingUrl(true)
-    setError('')
-    try {
-      const created = await api.ingestUrl(url, category.trim() || '网页资料')
-      setUrlInput('')
-      await refresh()
-      setExpandedId(created.id)
-      setChunksByDoc((prev) => ({ ...prev, [created.id]: [] }))
-      const rows = await api.chunks(created.id)
-      setChunksByDoc((prev) => ({ ...prev, [created.id]: rows }))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '链接导入失败')
-    } finally {
-      setImportingUrl(false)
+      setUploadBusy(false)
     }
   }
 
@@ -1338,29 +1274,10 @@ function DocsPage() {
         </div>
         <div className="toolbar-picks">
           <span className="muted">{visible.length} / {docs.length}</span>
-          <div className="doc-url-box">
-            <Input
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="粘贴网页链接，如 https://..."
-              disabled={importingUrl}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  void importUrl()
-                }
-              }} />
-            <Button disabled={importingUrl || !urlInput.trim()} onClick={() => void importUrl()}>
-              {importingUrl ? <LoaderCircle size={15} className="spin" /> : <Zap size={15} />}{importingUrl ? '抓取中...' : '导入链接'}
-            </Button>
-          </div>
-          <Button type="primary"  disabled={uploading} onClick={() => fileRef.current?.click()}>
-            <Upload size={16} />{uploading ? '上传中...' : '上传文档'}
+          <Button onClick={() => openUpload(undefined, 'url')}><Zap size={15} />导入链接</Button>
+          <Button type="primary" onClick={() => openUpload()}>
+            <Upload size={16} />上传文档
           </Button>
-          <input ref={fileRef} hidden type="file" accept=".md,.txt,.pdf,.markdown" onChange={(e) => {
-            uploadFile(e.target.files?.[0])
-            e.target.value = ''
-          }} />
         </div>
       </header>
       {error && <p className="danger">{error}</p>}
@@ -1371,7 +1288,7 @@ function DocsPage() {
         onDrop={(e) => {
           e.preventDefault()
           setDragging(false)
-          uploadFile(e.dataTransfer.files?.[0])
+          openUpload(e.dataTransfer.files?.[0])
         }}
       >
         <label className="search-box">
@@ -1389,17 +1306,28 @@ function DocsPage() {
         />
         <SearchSelect
           value={categoryFilter}
-          options={[{ value: 'all', label: '全部分类' }, ...categories.map((item) => ({ value: item, label: item }))]}
+          options={[
+            { value: 'all', label: `全部分类 · ${docs.length}` },
+            ...categories.map((item) => ({ value: item, label: `${item} · ${docs.filter((doc) => (doc.category || '未分类') === item).length}` })),
+          ]}
           onChange={setCategoryFilter}
         />
-        <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="上传分类" />
+        <button type="button" className="cat-current" onClick={() => openUpload()} title="上传时先选择分类">
+          <FolderOpen size={14} />上传分类：<strong>{chosenCategory}</strong>
+        </button>
       </div>
       <div className="panel doc-table docs-board">
         <div className="doc-table-head">
           <span>文件</span><span>范围</span><span>分类</span><span>字数</span><span></span>
         </div>
         <div className="doc-table-body">
-          {visible.length === 0 && <p className="muted empty-rail">{docs.length === 0 ? '还没有文档，先上传一份。' : '没有符合筛选的文档。'}</p>}
+          {docsLoading && <SkeletonList rows={5} />}
+          {!docsLoading && visible.length === 0 && (
+            <EmptyState
+              title={docs.length === 0 ? '还没有文档' : '没有符合筛选的文档'}
+              desc={docs.length === 0 ? '点击「上传文档」，先选择合适的分类再上传。' : '试试调整搜索词或分类筛选。'}
+            />
+          )}
           {visible.map((doc) => (
             <div key={doc.id} className={`doc-fold ${expandedId === doc.id ? 'active' : ''}`}>
               <button type="button" className={`doc-table-row ${expandedId === doc.id ? 'active' : ''}`} onClick={() => toggleDoc(doc.id)}>
@@ -1408,7 +1336,7 @@ function DocsPage() {
                   {doc.filename}
                 </strong>
                 <span className="chip">{doc.scope === 'shared' ? '共享' : '个人'}{doc.shared_with && doc.shared_with.length > 0 ? ` · 已共享 ${doc.shared_with.length} 人` : ''}</span>
-                <span className="muted">{doc.category}</span>
+                <span className={`cat-tag cat-tone-${toneOf(doc.category)}`}>{doc.category || '未分类'}</span>
                 <span className="muted">{doc.char_count} 字 · v{doc.version || 1}</span>
                 <span className="doc-row-actions">
                   <span
@@ -1476,6 +1404,113 @@ function DocsPage() {
           ))}
         </div>
       </div>
+      {uploadOpen && (
+        <Modal
+          open
+          title={<span className="upload-modal-title"><UploadCloud size={18} />上传文档</span>}
+          onCancel={() => { if (!uploadBusy) setUploadOpen(false) }}
+          width={760}
+          maskClosable={false}
+          footer={
+            <div className="upload-modal-footer">
+              <span className="muted">将归入分类：<strong>{chosenCategory}</strong></span>
+              <div className="row">
+                <Button disabled={uploadBusy} onClick={() => setUploadOpen(false)}>取消</Button>
+                <Button
+                  type="primary"
+                  disabled={uploadBusy || !chosenCategory || (uploadSource === 'file' ? !uploadPick : !urlInput.trim())}
+                  onClick={() => void submitUpload()}
+                >
+                  {uploadBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}
+                  {uploadBusy ? '上传中...' : uploadSource === 'file' ? '确认上传' : '确认导入'}
+                </Button>
+              </div>
+            </div>
+          }
+        >
+          <div className="stack upload-modal-body">
+            <Segmented
+              block
+              value={uploadSource}
+              onChange={(value) => setUploadSource(value as 'file' | 'url')}
+              options={[
+                { label: <span className="seg-label"><Upload size={14} />本地文件</span>, value: 'file' },
+                { label: <span className="seg-label"><Zap size={14} />网页链接</span>, value: 'url' },
+              ]}
+            />
+            <div className="upload-step">
+              <div className="upload-step-head">
+                <strong><span className="step-no">1</span>选择文档分类</strong>
+                <span className="muted">分类决定文档在知识库里的归类，上传后可用分类筛选快速找到</span>
+              </div>
+              <div className="cat-grid">
+                {categoryRows.map((item) => {
+                  const Icon = CATEGORY_ICON_MAP[item.icon] || FolderOpen
+                  return (
+                    <button
+                      key={item.name}
+                      type="button"
+                      className={`cat-card cat-tone-${item.tone} ${chosenCategory === item.name ? 'active' : ''}`}
+                      onClick={() => { setUploadCategory(item.name); setCustomCategory('') }}
+                    >
+                      <span className="cat-icon"><Icon size={18} /></span>
+                      <span className="cat-text"><strong>{item.name}</strong><small>{item.description}</small></span>
+                      <span className="cat-count">{item.count}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="cat-custom">
+                <Input
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                  placeholder="或新建自定义分类，例如「竞品资料」"
+                  disabled={uploadBusy}
+                  maxLength={30}
+                />
+                {customCategory.trim() && <span className="muted">将使用新分类：<strong>{customCategory.trim()}</strong></span>}
+              </div>
+            </div>
+            <div className="upload-step">
+              <div className="upload-step-head">
+                <strong><span className="step-no">2</span>{uploadSource === 'file' ? '选择文件' : '填写网页链接'}</strong>
+                <span className="muted">{uploadSource === 'file' ? '支持 .md / .txt / .pdf / .markdown' : '只支持公开的 http/https 网页'}</span>
+              </div>
+              {uploadSource === 'file' ? (
+                <div
+                  className={`upload-drop ${uploadDragging ? 'over' : ''} ${uploadPick ? 'picked' : ''}`}
+                  onClick={() => uploadFileRef.current?.click()}
+                  onDragOver={(e) => { e.preventDefault(); setUploadDragging(true) }}
+                  onDragLeave={() => setUploadDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setUploadDragging(false)
+                    const picked = e.dataTransfer.files?.[0]
+                    pickUploadFile(picked, setUploadPick)
+                  }}
+                >
+                  <CloudUpload size={26} />
+                  {uploadPick ? (
+                    <><strong>{uploadPick.name}</strong><span className="muted">{(uploadPick.size / 1024).toFixed(1)} KB · 点击可更换</span></>
+                  ) : (
+                    <><strong>点击选择文件，或拖拽到这里</strong><span className="muted">选好文件和分类后点「确认上传」</span></>
+                  )}
+                </div>
+              ) : (
+                <Input value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="粘贴网页链接，如 https://..." disabled={uploadBusy} />
+              )}
+              <input
+                ref={uploadFileRef}
+                hidden
+                type="file"
+                accept=".md,.txt,.pdf,.markdown"
+                onChange={(e) => { pickUploadFile(e.target.files?.[0], setUploadPick); e.target.value = '' }}
+              />
+            </div>
+            {error && <p className="danger">{error}</p>}
+          </div>
+        </Modal>
+      )}
       {shareDoc && (
         <Modal open title={`共享《${shareDoc.filename}》给指定人员`} footer={null} onCancel={() => setShareDoc(null)} width={560}>
           <div className="stack">
@@ -1515,7 +1550,7 @@ function DocsPage() {
                 <Button disabled={versionBusy} onClick={() => overwriteFileRef.current?.click()}>
                   <Upload size={14} />{overwriteFile ? `已选：${overwriteFile.name}` : '选择文件覆盖'}
                 </Button>
-                <input ref={overwriteFileRef} hidden type="file" accept=".md,.txt,.pdf,.markdown" onChange={(e) => setOverwriteFile(e.target.files?.[0] || null)} />
+                <input ref={overwriteFileRef} hidden type="file" accept=".md,.txt,.pdf,.markdown" onChange={(e) => { pickUploadFile(e.target.files?.[0], setOverwriteFile); e.target.value = '' }} />
                 <Input value={overwriteNote} onChange={(e) => setOverwriteNote(e.target.value)} placeholder="版本说明（可选）" />
                 <Button type="primary"  disabled={versionBusy} onClick={() => void submitOverwrite()}>
                   {versionBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}保存为新版本
@@ -1634,14 +1669,22 @@ const FREQUENCY_LABELS: Record<string, string> = {
   daily: '每天',
   weekly: '每周',
   monthly: '每月',
+  yearly: '每年',
+  workday: '每个工作日',
+  holiday: '仅法定节假日',
 }
 
 const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
 function describeAutomation(item: AutomationItem): string {
+  if (item.schedule_text) return item.schedule_text
   const frequency = FREQUENCY_LABELS[item.frequency] || item.frequency
-  if (item.frequency === 'weekly') return `${frequency}${WEEKDAY_NAMES[item.weekday ?? 0] || ''} ${item.time_of_day}`
+  if (item.frequency === 'weekly') {
+    const days = (item.weekdays || '').split(',').filter(Boolean).map((value) => WEEKDAY_NAMES[Number(value)]).filter(Boolean)
+    return `${frequency}${days.length ? days.join('、') : WEEKDAY_NAMES[item.weekday ?? 0] || ''} ${item.time_of_day}`
+  }
   if (item.frequency === 'monthly') return `${frequency} ${item.day_of_month || 1} 号 ${item.time_of_day}`
+  if (item.frequency === 'yearly') return `${frequency} ${item.month_of_year || 1} 月 ${item.day_of_month || 1} 日 ${item.time_of_day}`
   return `${frequency} ${item.time_of_day}`
 }
 
@@ -2577,6 +2620,15 @@ function AdminPrivate() {
 }
 
 export default function App() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    const onUnauthorized = () => {
+      clearToken()
+      navigate('/login', { replace: true })
+    }
+    window.addEventListener('doccite:unauthorized', onUnauthorized)
+    return () => window.removeEventListener('doccite:unauthorized', onUnauthorized)
+  }, [navigate])
   return (
     <Routes>
       <Route path="/login" element={<AuthPage />} />

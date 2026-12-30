@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from app.services.http_client import get_http_client
 from app.services.runtime import get_runtime
 
 
@@ -30,19 +31,14 @@ def estimate_cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int
     prompt_tokens 是包含缓存命中部分的总输入，命中缓存的部分按缓存单价计费。
     命中「便宜模型」时使用便宜模型的单价，否则使用默认模型单价。
     """
-    settings = get_runtime()
-    cheap = (settings.llm_cheap_model or "").strip()
-    if model and cheap and model == cheap and cheap != settings.llm_model:
-        input_price = settings.llm_cheap_input_price_per_million
-        output_price = settings.llm_cheap_output_price_per_million
-    else:
-        input_price = settings.llm_input_price_per_million
-        output_price = settings.llm_output_price_per_million
+    from app.services.runtime import get_runtime, price_for_model
+
+    input_price, cached_price, output_price = price_for_model(model)
     cached = max(0, min(cached_tokens, prompt_tokens))
     uncached = max(0, prompt_tokens - cached)
     return (
         uncached * input_price
-        + cached * settings.llm_cached_input_price_per_million
+        + cached * cached_price
         + completion_tokens * output_price
     ) / 1_000_000
 
@@ -81,11 +77,10 @@ async def list_models() -> list[str]:
         return []
     settings = get_runtime()
     try:
-        async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
-            response = await client.get(
-                f"{settings.llm_base_url.rstrip('/')}/models",
-                headers=_headers(),
-            )
+        response = await get_http_client().get(
+            f"{settings.llm_base_url.rstrip('/')}/models",
+            headers=_headers(),
+        )
     except httpx.HTTPError as exc:
         raise LLMError(f"模型列表请求失败：{exc}") from exc
     if response.status_code >= 400:
@@ -174,7 +169,11 @@ async def complete(
     temperature: float = 0.2,
     response_format: dict[str, Any] | None = None,
     model: str | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
+    from app.services.llm_guard import breaker, check_user_budget, retry_transient
+
+    await check_user_budget(user_id)
     if using_mock():
         result = _mock_reply(messages, tools)
         result["latency_ms"] = 40
@@ -196,19 +195,26 @@ async def complete(
         payload["response_format"] = response_format
 
     started = time.perf_counter()
+    url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
     try:
-        async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
-            response = await client.post(
-                f"{settings.llm_base_url.rstrip('/')}/chat/completions",
+        response = await retry_transient(
+            lambda: get_http_client().post(
+                url,
                 headers=_headers(),
                 json=payload,
+                timeout=settings.llm_timeout_seconds,
             )
+        )
+        breaker.record_success()
     except httpx.TimeoutException as exc:
+        breaker.record_failure()
         raise LLMError("模型请求超时，请稍后重试", 504) from exc
     except httpx.HTTPError as exc:
+        breaker.record_failure()
         raise LLMError(f"模型请求失败：{exc}") from exc
 
     if response.status_code >= 400:
+        breaker.record_failure()
         raise LLMError(f"模型接口返回 {response.status_code}：{response.text[:300]}", response.status_code)
 
     data = response.json()
@@ -230,7 +236,13 @@ async def complete(
     }
 
 
-async def stream_complete(messages: list[dict[str, Any]], model: str | None = None) -> AsyncIterator[dict[str, Any]]:
+async def stream_complete(
+    messages: list[dict[str, Any]], model: str | None = None, *, user_id: int | None = None
+) -> AsyncIterator[dict[str, Any]]:
+    from app.services.llm_guard import breaker, check_user_budget
+
+    await check_user_budget(user_id)
+    breaker.check()
     if using_mock():
         result = _mock_reply(messages)
         text = result["content"]
@@ -259,40 +271,47 @@ async def stream_complete(messages: list[dict[str, Any]], model: str | None = No
     model = chosen
 
     try:
-        async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
-            async with client.stream(
-                "POST",
-                f"{settings.llm_base_url.rstrip('/')}/chat/completions",
-                headers=_headers(),
-                json=payload,
-            ) as response:
-                if response.status_code >= 400:
-                    body = (await response.aread()).decode("utf-8", errors="ignore")
-                    raise LLMError(f"模型接口返回 {response.status_code}：{body[:300]}", response.status_code)
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    model = chunk.get("model") or model
-                    usage = chunk.get("usage") or {}
-                    if usage:
-                        prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
-                        completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
-                        cached_tokens = max(cached_tokens, _cached_tokens(usage))
-                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
-                    if delta:
-                        collected.append(delta)
-                        yield {"type": "token", "content": delta}
+        async with get_http_client().stream(
+            "POST",
+            f"{settings.llm_base_url.rstrip('/')}/chat/completions",
+            headers=_headers(),
+            json=payload,
+            timeout=settings.llm_timeout_seconds,
+        ) as response:
+            if response.status_code >= 400:
+                body = (await response.aread()).decode("utf-8", errors="ignore")
+                raise LLMError(f"模型接口返回 {response.status_code}：{body[:300]}", response.status_code)
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                model = chunk.get("model") or model
+                usage = chunk.get("usage") or {}
+                if usage:
+                    prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
+                    completion_tokens = int(usage.get("completion_tokens") or completion_tokens)
+                    cached_tokens = max(cached_tokens, _cached_tokens(usage))
+                delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                if delta:
+                    collected.append(delta)
+                    yield {"type": "token", "content": delta}
     except httpx.TimeoutException as exc:
+        breaker.record_failure()
         raise LLMError("模型请求超时，请稍后重试", 504) from exc
     except httpx.HTTPError as exc:
+        breaker.record_failure()
         raise LLMError(f"模型请求失败：{exc}") from exc
+    except LLMError:
+        breaker.record_failure()
+        raise
+
+    breaker.record_success()
 
     content = "".join(collected)
     if not prompt_tokens:

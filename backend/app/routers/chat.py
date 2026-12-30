@@ -1,7 +1,8 @@
+import asyncio
 import json
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,9 +21,11 @@ from app.schemas import (
     MessageOut,
 )
 from app.security import get_current_user
+from app.services.clock import with_current_time
 from app.services.llm import LLMError, complete, stream_complete
-from app.services.rag import retrieve, should_refuse
+from app.services.rag import citation_label, retrieve, should_refuse
 from app.services.runtime import get_runtime, task_model
+from app.services.system_logs import describe_exception, log_event
 from app.services.vision import build_vision_messages, image_uri_for_model, resolve_chat_model
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -170,6 +173,7 @@ async def list_messages(
 
 @router.post("/chat/stream")
 async def chat_stream(
+    request: Request,
     payload: ChatRequest,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -229,8 +233,9 @@ async def chat_stream(
         else:
             context_lines = []
             for hit in hits:
+                label = citation_label(hit)
                 context_lines.append(
-                    f"[{hit['filename']} #段落{hit['chunk_index'] + 1} | score={hit['score']}]\n{hit['content']}"
+                    f"[{label} | score={hit['score']}]\n{hit['content']}"
                 )
                 citations.append(
                     {
@@ -238,6 +243,10 @@ async def chat_stream(
                         "document_id": hit["document_id"],
                         "filename": hit["filename"],
                         "chunk_index": hit["chunk_index"],
+                        "heading_path": hit["heading_path"],
+                        "page_no": hit["page_no"],
+                        "source_url": hit["source_url"],
+                        "label": label,
                         "quote": hit["content"][:180],
                         "score": hit["score"],
                     }
@@ -245,10 +254,11 @@ async def chat_stream(
             messages = [
                 {
                     "role": "system",
-                    "content": (
+                    "content": with_current_time(
                         "你是知识库助手。只能根据给定资料回答。"
                         "如果资料不足，明确说不知道。回答时点明来自哪份文件的哪一段。"
                         "请使用 Markdown 组织回答。"
+                        "若用户只问当前日期、时间或星期几，直接依据下面的当前北京时间回答，不需要资料引用。"
                     ),
                 },
                 *history[:-1],
@@ -258,7 +268,7 @@ async def chat_stream(
                 },
             ]
     else:
-        messages = [{"role": "system", "content": get_runtime().system_prompt}] + history
+        messages = [{"role": "system", "content": with_current_time(get_runtime().system_prompt)}] + history
     conversation_id = conversation.id
     usage_kind = "vision_chat" if (image_url or recognition_context) else ("rag" if payload.mode == "knowledge" else "chat")
     vision_engine = "vision" if vision_data_uri else ("context" if recognition_context else "")
@@ -300,11 +310,26 @@ async def chat_stream(
                 }
                 yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
                 return
-            async for event in stream_complete(messages, model=chosen_model):
+            stream_iter = stream_complete(messages, model=chosen_model, user_id=user.id).__aiter__()
+            disconnected = False
+            while True:
+                if await request.is_disconnected():
+                    disconnected = True
+                    break
+                try:
+                    event = await asyncio.wait_for(stream_iter.__anext__(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                except StopAsyncIteration:
+                    break
                 if event["type"] == "token":
                     collected.append(event["content"])
                     yield f"data: {json.dumps({'type': 'token', 'content': event['content']}, ensure_ascii=False)}\n\n"
                 elif event["type"] == "done":
+                    if await request.is_disconnected():
+                        disconnected = True
+                        break
                     from app.db import SessionLocal
 
                     assert SessionLocal is not None
@@ -355,7 +380,18 @@ async def chat_stream(
                         "refused": False,
                     }
                     yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
+            if disconnected:
+                # 客户端取消：关闭上游流，中止生成，不落库、不计费
+                await stream_iter.aclose()
+                return
         except LLMError as exc:
+            await log_event(
+                "error",
+                "llm",
+                "流式问答模型调用失败",
+                detail=str(exc)[:2000],
+                hint="稍后重试；检查后台模型地址、密钥、超时时间与账户额度",
+            )
             if vision_engine:
                 from app.db import SessionLocal as _SessionFactory
 
@@ -373,6 +409,19 @@ async def chat_stream(
                         )
                         await session.commit()
             yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - 流式过程中断也要留日志并告知前端具体原因
+            info = describe_exception(exc)
+            await log_event(
+                "error",
+                info["category"],
+                f"流式问答异常中断：{info['summary']}",
+                detail=info["detail"],
+                hint=info["hint"],
+                location=info["location"],
+                stack=info["stack"],
+            )
+            message = f"{info['summary']}：{info['detail']}"[:400]
+            yield f"data: {json.dumps({'type': 'error', 'message': message}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream")
 
@@ -394,7 +443,7 @@ async def extract_structured(
         {"role": "user", "content": payload.text},
     ]
     try:
-        result = await complete(messages, response_format={"type": "json_object"}, model=task_model("extract"))
+        result = await complete(messages, response_format={"type": "json_object"}, model=task_model("extract"), user_id=user.id)
         parsed = ExtractResult.model_validate_json(result["content"])
     except LLMError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

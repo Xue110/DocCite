@@ -30,7 +30,13 @@ def _async_url(url: str) -> str:
 
 def init_engine(database_url: str) -> None:
     global engine, SessionLocal
-    engine = create_async_engine(_async_url(database_url), pool_pre_ping=True)
+    url = _async_url(database_url)
+    connect_args: dict = {}
+    if url.startswith("mysql+asyncmy://"):
+        # MySQL 8 的 caching_sha2_password 在非 TLS 连接下要求允许公钥检索；
+        # 服务端重启或认证缓存失效后，不显式开启会导致启动即报 2061 错误。
+        connect_args["allow_public_key_retrieval"] = True
+    engine = create_async_engine(url, pool_pre_ping=True, connect_args=connect_args)
     SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

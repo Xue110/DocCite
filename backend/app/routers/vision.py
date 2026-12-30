@@ -16,6 +16,7 @@ from app.db import get_db
 from app.models import UsageLog, User, VisionEvent, VisionRecord
 from app.schemas import VisionDetectRequest
 from app.security import get_current_user
+from app.services.documents import UploadTooLargeError, read_upload_limit
 from app.services.oss import oss_config, oss_ready, upload_image
 from app.services.rbac import has_permission
 from app.services.vision import DETECT_TYPE_MAP, run_detection, vision_capabilities
@@ -86,11 +87,12 @@ async def upload_vision_image(
     ext = "." + original.rsplit(".", 1)[-1].lower() if "." in original else ""
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="仅支持 JPG / PNG / WEBP / BMP / GIF 图片")
-    content = await file.read()
+    try:
+        content = await read_upload_limit(file, MAX_IMAGE_BYTES)
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail="图片不能超过 10MB") from exc
     if not content:
         raise HTTPException(status_code=400, detail="图片内容为空")
-    if len(content) > MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=400, detail="图片不能超过 10MB")
     if not oss_ready():
         await _log_event(db, user.id, "upload", "error", 0, "oss", detail="对象存储未配置")
         raise HTTPException(status_code=400, detail="图片上传服务暂不可用，请联系管理员")

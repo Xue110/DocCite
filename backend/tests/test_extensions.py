@@ -139,3 +139,36 @@ def test_strip_json_fences():
 
     assert _strip_json_fences('```json\n[{"a":1}]\n```') == '[{"a":1}]'
     assert _strip_json_fences('[1,2]') == '[1,2]'
+
+
+def test_agent_action_log_mapping():
+    from app.services.agent_audit import SYSTEM_ACTIONS, build_log, compact_detail, describe_step
+
+    call = describe_step("tool_call", {
+        "id": "c1", "name": "create_todo", "label": "创建待办", "risk": "write",
+        "arguments": {"title": "写周报"},
+    })
+    assert (call["action"], call["category"], call["status"], call["risk"]) == ("create_todo", "tool", "requested", "write")
+    assert call["detail"]["arguments"] == {"title": "写周报"}
+
+    result = describe_step("tool_result", {
+        "id": "c1", "name": "create_todo", "label": "创建待办", "risk": "write",
+        "ok": True, "approved": True, "result": {"id": 7},
+    })
+    assert result["status"] == "executed" and result["detail"]["approved"] is True
+    assert describe_step("tool_result", {"name": "x", "ok": False})["status"] == "error"
+
+    pending = describe_step("approval_required", {"calls": [
+        {"name": "send_email", "label": "发送邮件", "risk": "write", "arguments": {}},
+        {"name": "delete_document", "label": "删除文档", "risk": "destructive", "arguments": {}},
+    ]})
+    assert pending["action"] == "approval_required" and pending["status"] == "pending"
+    assert pending["category"] == "approval" and pending["risk"] == "destructive"
+    assert describe_step("approval_result", {"approved": False})["status"] == "rejected"
+    assert describe_step("assistant", {"content": "完成", "status": "stopped"})["action"] == "run_stopped"
+    assert describe_step("assistant", {"content": "完成"})["status"] == "completed"
+
+    log = build_log(user_id=3, run_id=12, goal="整理文档", info=call, step_id=9)
+    assert (log.user_id, log.run_id, log.step_id, log.action, log.action_label) == (3, 12, 9, "create_todo", "创建待办")
+    assert compact_detail({"text": "x" * 3000})["truncated"] is True
+    assert "run_failed" in SYSTEM_ACTIONS and "approval_approved" in SYSTEM_ACTIONS

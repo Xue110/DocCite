@@ -15,8 +15,11 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "DocCite"
-    secret_key: str = "dev-only-change-me-please-use-32bytes+"
-    access_token_expire_minutes: int = 60 * 24
+    # 不提供可预测的默认密钥：未配置时会生成并持久化本地随机密钥，生产环境可强制要求显式配置
+    secret_key: str = ""
+    require_secret_key: bool = False
+    access_token_expire_minutes: int = 30
+    allow_registration: bool = False
     database_url: str = ""
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
 
@@ -30,6 +33,11 @@ class Settings(BaseSettings):
     llm_output_price_per_million: float = 6.0
 
     embedding_dim: int = 384
+    embedding_provider: str = "local"
+    embedding_model: str = ""
+    embedding_base_url: str = ""
+    monthly_budget_yuan: float = 0.0
+    llm_retry_max: int = 2
     upload_dir: str = str(BACKEND_DIR / "uploads")
     pgdata_dir: str = ""
     use_embedded_postgres: bool = False

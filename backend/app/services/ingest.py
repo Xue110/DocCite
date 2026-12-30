@@ -1,14 +1,18 @@
-import ipaddress
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
-import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Chunk, Document, DocumentVersion
-from app.services.documents import build_chunk_rows, extract_text
+from app.services.documents import (
+    build_chunk_rows_async,
+    build_rows_from_segments_async,
+    extract_segments,
+    extract_text,
+)
+from app.services.ssrf import SSRFError, safe_fetch, validate_public_url
 
 MAX_WEB_BYTES = 2_000_000
 MAX_WEB_CHARS = 60_000
@@ -65,22 +69,6 @@ class _PageTextParser(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", merged).strip()
 
 
-def _check_public_url(url: str) -> str:
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError("只支持 http/https 链接")
-    host = (parsed.hostname or "").strip().lower()
-    if not host or host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or host.endswith(".local"):
-        raise ValueError("不支持内网或本地地址")
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        ip = None
-    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved):
-        raise ValueError("不支持内网或本地地址")
-    return url.strip()
-
-
 def extract_web_text(html: str) -> tuple[str, str]:
     parser = _PageTextParser()
     parser.feed(html)
@@ -94,25 +82,21 @@ async def ingest_url(
     url: str,
     category: str = "网页资料",
 ) -> Document:
-    target = _check_public_url(url)
     try:
-        async with httpx.AsyncClient(
-            timeout=20.0,
-            follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; DocCite/1.0)"},
-        ) as client:
-            response = await client.get(target)
-    except httpx.HTTPError as exc:
-        raise ValueError(f"网页抓取失败：{str(exc)[:120]}") from exc
-    if response.status_code >= 400:
-        raise ValueError(f"网页抓取失败：HTTP {response.status_code}")
-    content_type = (response.headers.get("content-type") or "").lower()
+        target = await validate_public_url(url)
+        status_code, headers, raw_bytes = await safe_fetch(target, max_bytes=MAX_WEB_BYTES, timeout=20.0)
+    except SSRFError as exc:
+        raise ValueError(str(exc)) from exc
+    if status_code >= 400:
+        raise ValueError(f"网页抓取失败：HTTP {status_code}")
+    content_type = headers.get("content-type", "").lower()
     if content_type and not any(key in content_type for key in ("html", "text/plain", "xml", "text")):
         raise ValueError("只支持抓取网页（HTML）或纯文本内容")
-    raw_bytes = response.content[:MAX_WEB_BYTES]
-    encoding = response.encoding or "utf-8"
+    charset = ""
+    if "charset=" in content_type:
+        charset = content_type.split("charset=", 1)[1].split(";")[0].strip().strip('"')
     try:
-        body = raw_bytes.decode(encoding, errors="ignore")
+        body = raw_bytes.decode(charset or "utf-8", errors="ignore")
     except LookupError:
         body = raw_bytes.decode("utf-8", errors="ignore")
     if "html" in content_type or "<html" in body[:500].lower() or "<body" in body[:2000].lower():
@@ -133,6 +117,7 @@ async def ingest_url(
         raw=markdown.encode("utf-8"),
         scope="personal",
         category=category or "网页资料",
+        source_url=target,
     )
 
 
@@ -145,8 +130,10 @@ async def ingest_document(
     raw: bytes,
     scope: str = "personal",
     category: str = "未分类",
+    source_url: str = "",
 ) -> Document:
-    text = extract_text(filename, raw)
+    segments = extract_segments(filename, raw, source_url)
+    text = "\n\n".join(seg.text for seg in segments).strip()
     if not text:
         raise ValueError("没能从文件里解析出文本")
     document = Document(
@@ -161,7 +148,7 @@ async def ingest_document(
     )
     db.add(document)
     await db.flush()
-    for row in build_chunk_rows(document.id, user_id, text):
+    for row in await build_rows_from_segments_async(document.id, user_id, segments):
         db.add(Chunk(**row))
     db.add(
         DocumentVersion(
@@ -188,7 +175,9 @@ async def reindex_document(db: AsyncSession, document: Document) -> Document:
     document.content = text
     document.char_count = len(text)
     document.status = "ready"
-    for row in build_chunk_rows(document.id, document.user_id, text):
+    for row in await build_chunk_rows_async(
+        document.id, document.user_id, text, filename=document.filename
+    ):
         db.add(Chunk(**row))
     await db.commit()
     await db.refresh(document)
@@ -223,7 +212,9 @@ async def apply_new_version(
     document.char_count = len(text)
     document.status = "ready"
     document.updated_at = datetime.now(timezone.utc)
-    for row in build_chunk_rows(document.id, document.user_id, text):
+    for row in await build_chunk_rows_async(
+        document.id, document.user_id, text, filename=document.filename
+    ):
         db.add(Chunk(**row))
     await db.commit()
     await db.refresh(document)

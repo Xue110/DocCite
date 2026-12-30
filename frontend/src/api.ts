@@ -1,13 +1,16 @@
 import { message } from 'antd'
 
 const TOKEN_KEY = 'doccite_token'
+const REFRESH_KEY = 'doccite_refresh_token'
 
-/** 把后端返回的错误体解析成可读明细：优先 detail 文本，其次校验错误列表，再退回原始文本。 */
+/** 把后端返回的错误体解析成可读明细：优先 detail 文本，其次校验错误列表，并带上排查编号。 */
 function describeErrorBody(status: number, body: string): string {
   let detail = ''
+  let requestId = ''
   if (body) {
     try {
       const data = JSON.parse(body)
+      if (typeof data?.request_id === 'string' && data.request_id) requestId = data.request_id
       const raw = data?.detail ?? data?.message ?? data?.error
       if (typeof raw === 'string') {
         detail = raw
@@ -30,7 +33,7 @@ function describeErrorBody(status: number, body: string): string {
       detail = body.trim().slice(0, 500)
     }
   }
-  const suffix = `（HTTP ${status}）`
+  const suffix = `（HTTP ${status}${requestId ? `，编号 ${requestId}` : ''}）`
   return detail ? `${detail}${suffix}` : `服务器返回异常状态${suffix}`
 }
 
@@ -43,15 +46,50 @@ export function getToken() {
   return localStorage.getItem(TOKEN_KEY) || ''
 }
 
-export function setToken(token: string) {
-  localStorage.setItem(TOKEN_KEY, token)
+export function getRefreshToken() {
+  return localStorage.getItem(REFRESH_KEY) || ''
 }
+
+export function setTokens(access: string, refresh = '') {
+  localStorage.setItem(TOKEN_KEY, access)
+  if (refresh) localStorage.setItem(REFRESH_KEY, refresh)
+}
+
+/** 兼容旧调用：只更新访问令牌。 */
+export const setToken = setTokens
 
 export function clearToken() {
   localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(REFRESH_KEY)
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+/** 登录态彻底失效时通知路由层清态并跳转登录页。 */
+function notifyUnauthorized() {
+  clearToken()
+  window.dispatchEvent(new Event('doccite:unauthorized'))
+}
+
+let refreshing: Promise<string> | null = null
+
+async function refreshAccessToken(): Promise<string> {
+  if (refreshing) return refreshing
+  const token = getRefreshToken()
+  if (!token) throw new Error('登录已失效')
+  refreshing = (async () => {
+    const response = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: token }),
+    })
+    if (!response.ok) throw new Error('登录已失效')
+    const data = await response.json() as { access_token: string; refresh_token: string }
+    setTokens(data.access_token, data.refresh_token)
+    return data.access_token
+  })().finally(() => { refreshing = null })
+  return refreshing
+}
+
+async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
   const headers = new Headers(options.headers)
   if (!(options.body instanceof FormData) && !headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json')
@@ -65,6 +103,18 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const text = `无法连接后端服务：${err instanceof Error ? err.message : String(err)}`
     notifyError(text)
     throw new Error(text)
+  }
+  if (response.status === 401 && retry && !path.startsWith('/api/auth/') && getRefreshToken()) {
+    try {
+      const access = await refreshAccessToken()
+      headers.set('Authorization', `Bearer ${access}`)
+      response = await fetch(path, { ...options, headers })
+    } catch {
+      notifyUnauthorized()
+      const text = '登录已失效，请重新登录'
+      notifyError(text)
+      throw new Error(text)
+    }
   }
   if (!response.ok) {
     const body = await response.text().catch(() => '')
@@ -83,17 +133,34 @@ function uploadBody(file: File, category: string) {
   return body
 }
 
+export type TokenPair = { access_token: string; refresh_token: string; token_type?: string }
+
 export const api = {
-  meta: () => request<{ mock_llm: boolean; product: string; model: string; models: string[] }>('/api/meta'),
+  meta: () => request<{ mock_llm: boolean; product: string; model: string; models: string[]; allow_registration: boolean }>('/api/meta'),
   register: (email: string, password: string) =>
-    request<{ access_token: string }>('/api/auth/register', {
+    request<TokenPair>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
   login: (email: string, password: string) =>
-    request<{ access_token: string }>('/api/auth/login', {
+    request<TokenPair>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    }),
+  refresh: (refreshToken: string) =>
+    request<TokenPair>('/api/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    }),
+  logout: (refreshToken = getRefreshToken()) =>
+    request<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request<TokenPair>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
     }),
   me: () => request<UserInfo>('/api/auth/me'),
   announcements: () => request<Announcement[]>('/api/announcements'),
@@ -111,6 +178,18 @@ export const api = {
   extract: (text: string) =>
     request<ExtractResult>('/api/chat/extract', { method: 'POST', body: JSON.stringify({ text }) }),
   documents: () => request<DocumentItem[]>('/api/knowledge/documents'),
+  categories: () => request<CategoryResponse>('/api/knowledge/categories'),
+  adminCategories: () => request<{ categories: DocumentCategory[] }>('/api/admin/categories'),
+  createCategory: (payload: { name: string; description?: string; icon?: string; tone?: string; sort_order?: number }) =>
+    request<DocumentCategory>('/api/admin/categories', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCategory: (name: string, payload: { name?: string; description?: string; icon?: string; tone?: string; sort_order?: number }) =>
+    request<{ name: string }>(`/api/admin/categories/${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  mergeCategory: (source: string, target: string) =>
+    request<{ moved: number }>('/api/admin/categories/merge', { method: 'POST', body: JSON.stringify({ source, target }) }),
+  deleteCategory: (name: string) =>
+    request<{ ok: boolean }>(`/api/admin/categories/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  reindexEmbeddings: (force = false) =>
+    request<{ checked: number; reindexed: number; profile: string }>(`/api/admin/reindex-embeddings?force=${force}`, { method: 'POST' }),
   upload: (file: File, category = '个人资料') =>
     request<DocumentItem>('/api/knowledge/documents', { method: 'POST', body: uploadBody(file, category) }),
   ingestUrl: (url: string, category = '网页资料') =>
@@ -169,6 +248,7 @@ export const api = {
   todos: () => request<TodoItem[]>('/api/agent/todos'),
   reminders: () => request<ReminderItem[]>('/api/agent/reminders'),
   automations: () => request<AutomationItem[]>('/api/agent/automations'),
+  automationOptions: () => request<ScheduleOptions>('/api/agent/automations/options'),
   usage: () => request<UsageSummary>('/api/usage'),
   runEvals: () => request<EvalRun>('/api/evals/run', { method: 'POST' }),
   latestEval: () => request<EvalRun | null>('/api/evals/latest'),
@@ -200,6 +280,8 @@ export const api = {
   saveStorageConfig: (payload: Record<string, string | boolean>) =>
     request<Record<string, string | boolean>>('/api/admin/storage/config', { method: 'PUT', body: JSON.stringify(payload) }),
   adminUsers: () => request<UserInfo[]>('/api/admin/users'),
+  createUser: (email: string, password: string) =>
+    request<UserInfo>('/api/admin/users', { method: 'POST', body: JSON.stringify({ email, password }) }),
   updateUser: (id: number, payload: { role?: string; status?: string }) =>
     request<UserInfo>(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   adminDocuments: () => request<DocumentItem[]>('/api/admin/documents'),
@@ -211,6 +293,35 @@ export const api = {
   adminConversations: () => request<AdminConversation[]>('/api/admin/conversations'),
   adminUsage: () => request<AdminUsage[]>('/api/admin/usage'),
   adminAgentRuns: () => request<AgentRun[]>('/api/admin/agent-runs'),
+  adminAgentActions: (query: AgentActionQuery = {}) => {
+    const params = new URLSearchParams()
+    Object.entries(query).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== 0) params.set(key, String(value))
+    })
+    const suffix = params.toString()
+    return request<AgentActionResult>(`/api/admin/agent-actions${suffix ? `?${suffix}` : ''}`)
+  },
+  adminAutomations: () => request<AutomationAdminResult>('/api/admin/automations'),
+  updateAdminAutomation: (id: number, payload: Record<string, string | number | boolean | number[] | null>) =>
+    request<AutomationAdminItem>(`/api/admin/automations/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteAdminAutomation: (id: number) =>
+    request<{ ok: boolean; id: number }>(`/api/admin/automations/${id}`, { method: 'DELETE' }),
+  previewSchedule: (payload: Record<string, string | number | boolean | number[] | null>) =>
+    request<SchedulePreview>('/api/admin/automations/preview', { method: 'POST', body: JSON.stringify(payload) }),
+  adminCalendar: () => request<CalendarOverview>('/api/admin/calendar'),
+  saveAdminCalendar: (payload: { holidays: string[]; workdays: string[] }) =>
+    request<CalendarOverview>('/api/admin/calendar', { method: 'PUT', body: JSON.stringify(payload) }),
+  adminLogs: (query: SystemLogQuery = {}) => {
+    const params = new URLSearchParams()
+    Object.entries(query).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== 0) params.set(key, String(value))
+    })
+    const suffix = params.toString()
+    return request<SystemLogResult>(`/api/admin/logs${suffix ? `?${suffix}` : ''}`)
+  },
+  adminLogSummary: (days = 1) => request<SystemLogSummary>(`/api/admin/logs/summary?days=${days}`),
+  adminLogDetail: (id: number) => request<SystemLogItem>(`/api/admin/logs/${id}`),
+  adminRawLogs: (lines = 200) => request<RawLogFile>(`/api/admin/logs/raw?lines=${lines}`),
   adminBadCases: () => request<BadCase[]>('/api/admin/bad-cases'),
   adminFeedback: () => request<FeedbackItem[]>('/api/admin/feedback'),
   adminAnnouncements: () => request<Announcement[]>('/api/admin/announcements'),
@@ -269,36 +380,64 @@ export async function streamChat(
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
 ) {
-  const response = await fetch('/api/chat/stream', {
+  const doFetch = (body: unknown) => fetch('/api/chat/stream', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${getToken()}`,
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
     signal,
   })
-  if (!response.ok || !response.body) {
-    const body = await response.text().catch(() => '')
-    const text = describeErrorBody(response.status, body)
-    notifyError(text)
-    throw new Error(text)
-  }
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const parts = buffer.split('\n\n')
-    buffer = parts.pop() || ''
-    for (const part of parts) {
-      const line = part.split('\n').find((item) => item.startsWith('data:'))
-      if (!line) continue
-      onEvent(JSON.parse(line.slice(5).trim()) as StreamEvent)
+  const consume = async (body: unknown): Promise<{ completed: boolean; failed: boolean }> => {
+    let response = await doFetch(body)
+    if (response.status === 401 && getRefreshToken()) {
+      try {
+        await refreshAccessToken()
+        response = await doFetch(body)
+      } catch {
+        notifyUnauthorized()
+        const text = '登录已失效，请重新登录'
+        notifyError(text)
+        throw new Error(text)
+      }
     }
+    if (!response.ok || !response.body) {
+      const text = describeErrorBody(response.status, await response.text().catch(() => ''))
+      notifyError(text)
+      throw new Error(text)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let completed = false
+    let failed = false
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() || ''
+      for (const part of parts) {
+        const line = part.split('\n').find((item) => item.startsWith('data:'))
+        if (!line) continue
+        const evt = JSON.parse(line.slice(5).trim()) as StreamEvent
+        if (evt.type === 'done') completed = true
+        if (evt.type === 'error') failed = true
+        onEvent(evt)
+      }
+    }
+    return { completed, failed }
   }
+  try {
+    const first = await consume(payload)
+    if (first.completed || first.failed) return
+  } catch (err) {
+    if (signal.aborted) throw err
+    // 连接中断：清空已输出片段后自动重连一次（服务端 retry 不会重复插入用户消息）
+  }
+  onEvent({ type: 'reset' })
+  await consume({ ...payload, retry: true })
 }
 
 export type VisionDetectType = { id: string; code: string; name: string; desc: string }
@@ -409,6 +548,20 @@ export type DocumentItem = {
   is_owner?: boolean
   shared_with?: string[]
 }
+export type DocumentCategory = {
+  name: string
+  description: string
+  icon: string
+  tone: string
+  sort_order?: number
+  count: number
+  standard: boolean
+}
+export type CategoryResponse = {
+  categories: DocumentCategory[]
+  total_documents: number
+  total_categories: number
+}
 export type DocumentShareItem = { user_id: number; email: string }
 export type DocumentVersionItem = {
   id: number
@@ -425,7 +578,7 @@ export type ChunkItem = { id: number; chunk_index: number; content: string; file
 export type RagAnswer = {
   answer: string
   refused: boolean
-  citations: { chunk_id: number; document_id: number; filename: string; chunk_index: number; quote: string; score: number }[]
+  citations: { chunk_id: number; document_id: number; filename: string; chunk_index: number; heading_path?: string; page_no?: number | null; source_url?: string; label?: string; quote: string; score: number }[]
   cost: number
 }
 export type BadCase = { id: number; kind: string; question: string; note: string }
@@ -466,6 +619,10 @@ export type AutomationItem = {
   time_of_day: string
   weekday: number | null
   day_of_month: number | null
+  weekdays: string
+  month_of_year: number | null
+  holiday_policy: string
+  schedule_text: string
   recipients: string
   enabled: boolean
   next_run_at: string | null
@@ -473,6 +630,42 @@ export type AutomationItem = {
   last_status: string
   last_result: string
 }
+
+export type AutomationAdminItem = AutomationItem & {
+  user_id: number
+  owner_email: string
+  next_run_text: string
+  created_at: string
+}
+
+export type ScheduleOption = { value: string; label: string }
+export type ScheduleOptions = {
+  frequencies: ScheduleOption[]
+  holiday_policies: ScheduleOption[]
+  weekday_labels: string[]
+  calendar: { sources: string[]; min_year: number | null; max_year: number | null }
+}
+export type CalendarDay = { date: string; name: string; weekday: string }
+export type CalendarOverview = {
+  today: string
+  today_label: string
+  sources: string[]
+  min_year: number | null
+  max_year: number | null
+  holiday_groups: { name: string; start: string; end: string; days: number }[]
+  makeup_workdays: CalendarDay[]
+  next_holiday: CalendarDay | null
+  overrides: { holidays: string[]; workdays: string[] }
+  status?: { last_date: string; expiry_year: number; remaining_days: number; warning: string }
+  frequencies: ScheduleOption[]
+  holiday_policies: ScheduleOption[]
+}
+export type AutomationAdminResult = {
+  items: AutomationAdminItem[]
+  options: ScheduleOptions
+  calendar: CalendarOverview
+}
+export type SchedulePreview = { runs: { at: string; text: string; label: string }[] }
 export type UsageSummary = {
   requests: number
   prompt_tokens: number
@@ -489,6 +682,7 @@ export type EvalRun = {
 }
 export type StreamEvent =
   | { type: 'token'; content: string }
+  | { type: 'reset' }
   | { type: 'done'; conversation_id: number; prompt_tokens: number; completion_tokens: number; cost: number; latency_ms: number; model: string; citations?: RagAnswer['citations']; refused?: boolean }
   | { type: 'error'; message: string }
 export type Announcement = { id: number; title: string; content: string; published: boolean }
@@ -515,6 +709,9 @@ export type ModelCatalogItem = {
   source: 'cloud' | 'local' | 'custom'
   base_url: string
   enabled: boolean
+  input_price_per_million?: number | null
+  cached_input_price_per_million?: number | null
+  output_price_per_million?: number | null
 }
 export type AdminSettings = {
   llm_api_key_masked: string
@@ -538,6 +735,7 @@ export type AdminSettings = {
   agent_max_steps: number
   system_prompt: string
   site_name: string
+  allow_registration: boolean
   mock_llm: boolean
   vision_engine: string
   vision_model: string
@@ -560,6 +758,13 @@ export type AdminSettings = {
   smtp_configured: boolean
   webhook_url_masked: string
   webhook_configured: boolean
+  embedding_provider: string
+  embedding_model: string
+  embedding_base_url: string
+  embedding_profile: string
+  monthly_budget_yuan: number
+  llm_retry_max: number
+  config_version: number
 }
 export type AdminConversation = { id: number; title: string; email: string; created_at: string }
 export type AdminUsage = {
@@ -574,3 +779,100 @@ export type AdminUsage = {
   created_at?: string
 }
 export type FeedbackItem = { id: number; question: string; answer: string; rating: string; note: string }
+export type AgentActionQuery = {
+  user_id?: number | null
+  action?: string
+  status?: string
+  risk?: string
+  category?: string
+  keyword?: string
+  days?: number
+  limit?: number
+  offset?: number
+}
+export type AgentActionItem = {
+  id: number
+  user_id: number
+  email: string
+  run_id: number | null
+  step_id: number | null
+  action: string
+  action_label: string
+  category: string
+  risk: string
+  status: string
+  goal: string
+  detail: Record<string, unknown>
+  created_at: string
+}
+export type AgentActionOption = { value: string; label: string }
+export type AgentActionResult = {
+  items: AgentActionItem[]
+  total: number
+  limit: number
+  offset: number
+  filters: {
+    users: { id: number; email: string }[]
+    actions: AgentActionOption[]
+    statuses: AgentActionOption[]
+    categories: AgentActionOption[]
+    risks: AgentActionOption[]
+  }
+}
+
+export type SystemLogQuery = {
+  level?: string
+  category?: string
+  keyword?: string
+  request_id?: string
+  days?: number
+  limit?: number
+  offset?: number
+}
+export type SystemLogItem = {
+  id: number
+  level: string
+  category: string
+  category_label: string
+  request_id: string
+  method: string
+  path: string
+  status_code: number | null
+  summary: string
+  detail: string
+  hint: string
+  location: string
+  latency_ms: number | null
+  client_ip: string
+  created_at: string
+  stack?: string
+}
+export type SystemLogOption = { value: string; label: string }
+export type SystemLogResult = {
+  items: SystemLogItem[]
+  total: number
+  limit: number
+  offset: number
+  filters: { levels: SystemLogOption[]; categories: SystemLogOption[] }
+}
+export type SystemLogTrendPoint = { label: string; error: number; warning: number; info: number; total: number }
+export type SystemLogSummary = {
+  days: number
+  totals: { total: number; error: number; warning: number; info: number }
+  today: { total: number; error: number; warning: number }
+  trend: SystemLogTrendPoint[]
+  top_paths: { path: string; method: string; count: number; last_at: string }[]
+  top_messages: { summary: string; count: number }[]
+  categories: { name: string; value: number }[]
+  recent: SystemLogItem[]
+  last_error_at: string
+  log_file: { path: string; exists: boolean; size: number; updated_at: string }
+  generated_at: string
+}
+export type RawLogFile = {
+  path: string
+  exists: boolean
+  size: number
+  updated_at: string
+  lines: string[]
+}

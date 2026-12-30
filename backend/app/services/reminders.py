@@ -103,24 +103,26 @@ async def _deliver_reminder(item: Reminder) -> tuple[bool, str]:
     return delivered, "；".join(errors)
 
 
-async def process_due_reminders(db: AsyncSession) -> int:
-    """发送到点的提醒（邮件 / 群机器人），返回本轮处理数量。"""
-    current = beijing_naive(datetime.now(timezone.utc))
-    rows = (
-        await db.execute(
-            select(Reminder)
-            .where(Reminder.status == "pending", Reminder.remind_at <= current)
-            .order_by(Reminder.remind_at)
-            .limit(20)
-        )
-    ).scalars().all()
-    if not rows:
-        return 0
-    for item in rows:
-        # 先落状态再发送，避免同一轮循环重复处理
-        item.status = "sending"
-    await db.commit()
+async def _mark_reminder_failure(db: AsyncSession, item: Reminder, reason: str) -> None:
+    from app.services.scheduler_retry import MAX_RETRIES, alert_dead_letter, next_retry_at
 
+    item.retry_count = int(item.retry_count or 0) + 1
+    if item.retry_count <= MAX_RETRIES:
+        item.status = "pending"
+        item.remind_at = beijing_naive(next_retry_at(datetime.now(timezone.utc), item.retry_count))
+        item.error = f"第 {item.retry_count}/{MAX_RETRIES} 次重试：{reason}"[:300]
+    else:
+        item.status = "failed"
+        item.error = reason[:300]
+        await alert_dead_letter("定时提醒", item.title, reason)
+
+
+async def process_due_reminders(db: AsyncSession) -> int:
+    """原子抢占并发送到点的提醒（邮件 / 群机器人），失败按退避重试，返回本轮处理数量。"""
+    from app.services.scheduler_lock import claim_due_reminders
+
+    current = beijing_naive(datetime.now(timezone.utc))
+    rows = await claim_due_reminders(db, current)
     for item in rows:
         try:
             delivered, errors = await _deliver_reminder(item)
@@ -128,38 +130,22 @@ async def process_due_reminders(db: AsyncSession) -> int:
                 item.status = "sent"
                 item.sent_at = beijing_naive(datetime.now(timezone.utc))
                 item.error = errors[:300]
+                item.retry_count = 0
             else:
-                item.status = "failed"
-                item.error = (errors or "发送失败")[:300]
+                await _mark_reminder_failure(db, item, errors or "发送失败")
         except Exception as exc:  # noqa: BLE001 - 单条失败不能拖垮调度循环
-            item.status = "failed"
-            item.error = f"发送失败：{str(exc)[:200]}"
+            await _mark_reminder_failure(db, item, f"发送失败：{str(exc)[:200]}")
         await db.commit()
     return len(rows)
 
 
 async def process_due_todos(db: AsyncSession) -> int:
     """给到点未完成的待办发送到期提醒（邮件，配置了群机器人时同时推送）。"""
-    current = beijing_naive(datetime.now(timezone.utc))
-    rows = (
-        await db.execute(
-            select(Todo)
-            .where(
-                Todo.status != "done",
-                Todo.due_notified.is_(False),
-                Todo.due_at.is_not(None),
-                Todo.due_at <= current,
-            )
-            .order_by(Todo.due_at)
-            .limit(20)
-        )
-    ).scalars().all()
-    if not rows:
-        return 0
-    for item in rows:
-        item.due_notified = True
-    await db.commit()
+    from app.services.scheduler_lock import claim_due_todos
+    from app.services.scheduler_retry import MAX_RETRIES, alert_dead_letter, next_retry_at
 
+    current = beijing_naive(datetime.now(timezone.utc))
+    rows = await claim_due_todos(db, current)
     for item in rows:
         try:
             owner = (await db.execute(select(User).where(User.id == item.user_id))).scalar_one_or_none()
@@ -186,9 +172,27 @@ async def process_due_todos(db: AsyncSession) -> int:
                     errors.append(str(exc))
             if not delivered and not errors:
                 errors.append("没有可用的通知方式（未配置 SMTP 与群机器人）")
-            item.due_error = "；".join(errors)[:300]
+            reason = "；".join(errors)[:300]
+            item.due_error = reason
+            if not delivered:
+                item.due_retry_count = int(item.due_retry_count or 0) + 1
+                if item.due_retry_count <= MAX_RETRIES:
+                    item.due_notified = False
+                    item.due_at = beijing_naive(next_retry_at(datetime.now(timezone.utc), item.due_retry_count))
+                    item.due_error = f"第 {item.due_retry_count}/{MAX_RETRIES} 次重试：{reason}"[:300]
+                else:
+                    await alert_dead_letter("待办到期提醒", item.title, reason)
+            else:
+                item.due_retry_count = 0
         except Exception as exc:  # noqa: BLE001
-            item.due_error = f"发送失败：{str(exc)[:200]}"
+            reason = f"发送失败：{str(exc)[:200]}"
+            item.due_error = reason
+            item.due_retry_count = int(item.due_retry_count or 0) + 1
+            if item.due_retry_count <= MAX_RETRIES:
+                item.due_notified = False
+                item.due_at = beijing_naive(next_retry_at(datetime.now(timezone.utc), item.due_retry_count))
+            else:
+                await alert_dead_letter("待办到期提醒", item.title, reason)
         await db.commit()
     return len(rows)
 

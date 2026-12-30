@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import AgentRun, AgentStep, Automation, Chunk, Document, Reminder, Todo, UsageLog, User, UserMemory
+from app.services.agent_audit import log_step
 from app.services.documents import build_chunk_rows
 from app.services.notify import NotifyError, is_valid_email, send_email as deliver_email
 from app.services.rag import list_documents, retrieve, visible_documents_clause
@@ -28,8 +29,10 @@ from app.services.automations import (
     compute_next_run,
     describe_schedule,
     normalize_hhmm,
+    normalize_weekdays,
     parse_recipients,
     schedule_error,
+    schedule_kwargs,
 )
 from app.services.notify import webhook_configured
 
@@ -443,9 +446,15 @@ async def _create_automation(db: AsyncSession, user_id: int, args: dict[str, Any
         return {"error": "任务说明过长，最多 4000 字"}
     frequency = _clean_text(args.get("frequency"), 20).lower()
     time_of_day = normalize_hhmm(args.get("time"))
+    weekdays = normalize_weekdays(args.get("weekdays"))
     weekday = _as_int(args.get("weekday")) if args.get("weekday") is not None else None
     day_of_month = _as_int(args.get("day_of_month")) if args.get("day_of_month") is not None else None
-    error = schedule_error(frequency, time_of_day, weekday, day_of_month)
+    month_of_year = _as_int(args.get("month_of_year")) if args.get("month_of_year") is not None else None
+    holiday_policy = _clean_text(args.get("holiday_policy"), 20).lower() or "ignore"
+    error = schedule_error(
+        frequency, time_of_day, weekday, day_of_month,
+        weekdays=weekdays, month_of_year=month_of_year, holiday_policy=holiday_policy,
+    )
     if error:
         return {"error": error}
     raw_recipients = _clean_text(args.get("recipients"), 1000)
@@ -466,18 +475,22 @@ async def _create_automation(db: AsyncSession, user_id: int, args: dict[str, Any
         task=task,
         frequency=frequency,
         time_of_day=time_of_day,
-        weekday=weekday if frequency == "weekly" else None,
-        day_of_month=day_of_month if frequency == "monthly" else None,
+        weekday=(int(weekdays.split(",")[0]) if weekdays else weekday) if frequency == "weekly" else None,
+        day_of_month=day_of_month if frequency in {"monthly", "yearly"} else None,
+        weekdays=weekdays if frequency == "weekly" else "",
+        month_of_year=month_of_year if frequency == "yearly" else None,
+        holiday_policy=holiday_policy,
         recipients=",".join(emails),
         enabled=True,
-        next_run_at=compute_next_run(frequency, time_of_day, weekday, day_of_month, now),
     )
+    options = schedule_kwargs(item)
+    item.next_run_at = compute_next_run(frequency, time_of_day, item.weekday, item.day_of_month, now, **options)
     db.add(item)
     await db.flush()
     return {
         "id": item.id,
         "title": item.title,
-        "schedule": describe_schedule(item.frequency, item.time_of_day, item.weekday, item.day_of_month),
+        "schedule": describe_schedule(item.frequency, item.time_of_day, item.weekday, item.day_of_month, **options),
         "recipients": item.recipients,
         "next_run_at": beijing_iso(item.next_run_at),
         "next_run_text": format_beijing(item.next_run_at),
@@ -497,7 +510,7 @@ async def _list_automations(db: AsyncSession, user_id: int, args: dict[str, Any]
             {
                 "id": item.id,
                 "title": item.title,
-                "schedule": describe_schedule(item.frequency, item.time_of_day, item.weekday, item.day_of_month),
+                "schedule": describe_schedule(item.frequency, item.time_of_day, item.weekday, item.day_of_month, **schedule_kwargs(item)),
                 "recipients": item.recipients,
                 "enabled": item.enabled,
                 "next_run_text": format_beijing(item.next_run_at) if item.next_run_at else "",
@@ -833,21 +846,37 @@ register_tool(
         name="create_automation",
         label="创建周期任务",
         description=(
-            "创建一条周期自动化任务：按每天 / 每周 / 每月固定时间自动执行任务，并把执行结果（由模型结合知识库资料生成）"
-            "发邮件给收件人。用户说「每天/每周/每月 + 固定时间 + 自动做某事并发送/汇总」时使用本工具，不要用 create_reminder。"
-            "frequency 取 daily/weekly/monthly；time 为北京时间 24 小时制 HH:MM；weekly 需给 weekday（0=周一 … 6=周日），"
-            "monthly 需给 day_of_month（1-31）。recipients 是逗号分隔的邮箱，取用户指定的人或消息里的收件人标注，都没有就发给用户自己。"
-            "属于写入操作，需要用户确认。"
+            "创建一条周期自动化任务：按每天 / 每周（可多选星期）/ 每月 / 每年 / 每个工作日 / 仅法定节假日固定时间自动执行任务，"
+            "并把执行结果（由模型结合知识库资料生成）发邮件给收件人。系统内置中国法定节假日与调休日历，能自动跳过节假日、"
+            "识别调休上班日，不需要创建多条任务凑工作日。用户说「每天/每周/每月/每年/每个工作日/节假日 + 固定时间 + 自动做某事并发送」"
+            "时使用本工具，不要用 create_reminder。"
+            "frequency 取 daily/weekly/monthly/yearly/workday/holiday；time 为北京时间 24 小时制 HH:MM；"
+            "weekly 用 weekdays 数组指定多个星期（0=周一 … 6=周日，如 [0,1,2,3,4] 表示周一到周五），也可用旧的 weekday 指定单个；"
+            "monthly/yearly 需给 day_of_month（1-31），yearly 还需 month_of_year（1-12）；"
+            "holiday_policy 可选 ignore/skip_holiday（跳过法定节假日）/shift_workday（遇周末或节假日顺延到最近工作日）/only_holiday（仅节假日执行）。"
+            "「每个工作日且不含节假日」直接用 frequency=workday；「只在节假日提醒」用 frequency=holiday。"
+            "recipients 是逗号分隔的邮箱，取用户指定的人或消息里的收件人标注，都没有就发给用户自己。属于写入操作，需要用户确认。"
         ),
         parameters={
             "type": "object",
             "properties": {
-                "title": {"type": "string", "description": "任务标题，如「每周文档周报」"},
+                "title": {"type": "string", "description": "任务标题，如「每个工作日文档日报」"},
                 "task": {"type": "string", "description": "每次要执行的任务说明，写清汇总什么、输出什么"},
-                "frequency": {"type": "string", "enum": ["daily", "weekly", "monthly"], "description": "执行频率"},
-                "time": {"type": "string", "description": "执行时间 HH:MM（24 小时制，北京时间），如 09:00"},
-                "weekday": {"type": "integer", "description": "每周执行时的星期，0=周一 … 6=周日"},
-                "day_of_month": {"type": "integer", "description": "每月执行时的日期 1-31"},
+                "frequency": {
+                    "type": "string",
+                    "enum": ["daily", "weekly", "monthly", "yearly", "workday", "holiday"],
+                    "description": "执行频率：daily 每天 / weekly 每周 / monthly 每月 / yearly 每年 / workday 每个工作日（自动跳过法定节假日、含调休上班日）/ holiday 仅法定节假日",
+                },
+                "time": {"type": "string", "description": "执行时间 HH:MM（24 小时制，北京时间），如 19:00"},
+                "weekdays": {"type": "array", "items": {"type": "integer"}, "description": "每周执行的星期数组，0=周一 … 6=周日，例如 [0,1,2,3,4]"},
+                "weekday": {"type": "integer", "description": "（兼容旧参数）每周单个星期，0=周一 … 6=周日"},
+                "day_of_month": {"type": "integer", "description": "每月/每年执行时的日期 1-31（超出当月天数自动取月末）"},
+                "month_of_year": {"type": "integer", "description": "每年执行时的月份 1-12"},
+                "holiday_policy": {
+                    "type": "string",
+                    "enum": ["ignore", "skip_holiday", "shift_workday", "only_holiday"],
+                    "description": "节假日策略：ignore 不判断 / skip_holiday 跳过法定节假日 / shift_workday 遇周末或节假日顺延到最近工作日 / only_holiday 仅法定节假日执行",
+                },
                 "recipients": {"type": "string", "description": "收件邮箱，多个用逗号分隔；不填默认发给当前用户自己"},
             },
             "required": ["title", "task", "frequency", "time"],
@@ -929,6 +958,8 @@ async def _add_step(db: AsyncSession, run: AgentRun, kind: str, payload: dict[st
     db.add(step)
     await db.flush()
     run.steps.append(step)
+    # 每一步同时写入扁平操作记录，后台可按用户 / 操作 / 状态筛选
+    log_step(db, run, step)
     return step
 
 
@@ -992,11 +1023,12 @@ def build_system_prompt(
         "11. 用户要求发邮件时调用 send_email；收件人明确是「我 / 我的邮箱」时用上下文里的当前用户邮箱；用户消息末尾注明了「收件人」（用户在输入时从系统人员里选的邮箱）时，直接使用其中列出的地址，选了多位就分别调用 send_email，不要遗漏也不要编造其他邮箱；其他联系人必须使用用户给出的邮箱地址。主题和正文要完整可直接发送，正文可以基于已读取的文档整理。",
         "12. 用户要求「提醒我」「到点通知我」等定时提醒时调用 create_reminder，不要用 send_email 立即发；提醒时间按上下文里的当前北京时间换算成带 +08:00 的 ISO 8601。发给自己的提醒收件人用当前用户邮箱。",
         "13. 涉及发送邮件、创建提醒或取消提醒时，系统会自动暂停并请用户确认，不需要你重复询问；确认后根据工具返回结果说明是否成功。",
-        "14. 用户要求「每天 / 每周 / 每月」在固定时间自动执行任务并汇总发送时调用 create_automation（不是 create_reminder）：frequency 取 daily/weekly/monthly，time 用 24 小时制 HH:MM 北京时间，weekly 给 weekday（0=周一 … 6=周日），monthly 给 day_of_month；收件人取消息里“收件人”标注的邮箱或用户明确指定的人，都没有则不填（默认发给用户自己）。一次性的提醒仍用 create_reminder。",
+        "14. 用户要求在固定时间自动、重复执行任务并汇总发送时调用 create_automation（不是 create_reminder）：frequency 支持 daily（每天）/weekly（每周，weekdays 数组可一次指定多个星期，0=周一 … 6=周日）/monthly（每月，给 day_of_month）/yearly（每年，给 month_of_year 与 day_of_month）/workday（每个工作日，系统按法定节假日日历自动跳过节假日与周末、调休上班日照常执行）/holiday（仅法定节假日）；也可用 holiday_policy 设 skip_holiday（跳过节假日）、shift_workday（周末或节假日顺延到最近工作日）、only_holiday（仅节假日）。用户说「仅工作日且不含节假日」「周一到周五每天」时直接用 frequency=workday 一条任务，不要拆成 5 条每周任务，也不要声称系统无法判断节假日。time 用 24 小时制 HH:MM 北京时间；收件人取消息里“收件人”标注的邮箱或用户明确指定的人，都没有则不填（默认发给用户自己）。一次性的提醒仍用 create_reminder。",
         "15. 创建待办时，如果用户指定了负责人或消息里带了收件人，把对应邮箱填进 create_todo 的 assignee；用户说了截止时间就换算成带 +08:00 的 ISO 时间填 due_at，没说不填；收到任务的结果里如有负责人、截止时间，总结时一并说明。",
         "16. 创建定时提醒时，用户没有特别说明渠道就用 email 并填 to；用户要求发到群里 / 企业微信 / 钉钉时，channel 用 webhook（同时要发邮件用 both），to 可留空。",
         "17. 用户明确要求「记住 / 以后都这样 / 下次默认」某个偏好或规则时，调用 remember_preference 保存；一次性要求不要保存。消息里带有「长期偏好」时说明已经生效，不需要重复保存。",
         "18. 消息里带有「之前的任务」记录时，说明这是对上次任务的续问：先参考上次目标与结论，只做本次新增的要求，不要重复执行已经完成的操作；需要时可用工具核对最新状态。",
+        "19. 用户问当前日期、时间或星期几时，直接依据上下文里的当前北京时间简洁回答，不要声称无法获取实时时间，也不要让用户去看设备时钟；相对时间按该时间换算。",
         "可用工具：",
     ]
     for spec in TOOL_REGISTRY.values():
@@ -1101,7 +1133,7 @@ async def continue_run(
     settings = get_runtime()
     memories = await load_memories(db, run.user_id)
     for _ in range(settings.agent_max_steps):
-        result = await complete(messages, tools=TOOLS, model=task_model("agent"))
+        result = await complete(messages, tools=TOOLS, model=task_model("agent"), user_id=run.user_id)
         # 助手每一步都会真实消耗 token，必须逐次记账，否则后台费用会明显偏低
         db.add(
             UsageLog(
@@ -1118,7 +1150,7 @@ async def continue_run(
         if not tool_calls:
             run.status = "completed"
             run.result = str(result.get("content") or "已完成。").strip()
-            await _add_step(db, run, "assistant", {"content": run.result})
+            await _add_step(db, run, "assistant", {"content": run.result, "status": "completed"})
             return run
 
         normalized: list[dict[str, Any]] = []
@@ -1163,6 +1195,7 @@ async def continue_run(
                         "id": item["id"],
                         "name": item["name"],
                         "label": item["label"],
+                        "risk": item["risk"],
                         "ok": False,
                         "result": tool_result,
                     },
@@ -1180,6 +1213,7 @@ async def continue_run(
                     "id": item["id"],
                     "name": spec.name,
                     "label": spec.label,
+                    "risk": spec.risk,
                     "ok": "error" not in tool_result,
                     "result": tool_result,
                 },
@@ -1213,5 +1247,5 @@ async def continue_run(
 
     run.status = "stopped"
     run.result = "已达到最大执行步数，为避免费用失控而停止。"
-    await _add_step(db, run, "assistant", {"content": run.result})
+    await _add_step(db, run, "assistant", {"content": run.result, "status": "stopped"})
     return run

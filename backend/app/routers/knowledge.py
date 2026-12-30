@@ -7,6 +7,8 @@ from app.models import AnswerFeedback, BadCase, Chunk, Document, DocumentShare, 
 from app.schemas import (
     BadCaseCreate,
     BadCaseOut,
+    CategoryItem,
+    CategoryResponse,
     ChunkOut,
     DocumentOut,
     DocumentShareIn,
@@ -20,7 +22,7 @@ from app.schemas import (
     UrlIngestRequest,
 )
 from app.security import get_current_user
-from app.services.documents import extract_text
+from app.services.documents import UploadTooLargeError, extract_text, read_upload_limit
 from app.services.ingest import apply_new_version, ingest_document, ingest_url
 from app.services.rag import answer_question, get_document_with_chunks, list_documents
 
@@ -35,27 +37,63 @@ async def _can_manage(db: AsyncSession, user: User, document: Document) -> bool:
     return await has_permission(db, user, "admin.knowledge")
 
 
-async def _doc_payload(db: AsyncSession, viewer: User | None, document: Document) -> DocumentOut:
-    data = DocumentOut.model_validate(document)
-    owner = await db.get(User, document.user_id) if document.user_id else None
-    data.owner_email = owner.email if owner else None
-    data.is_owner = bool(viewer and document.user_id == viewer.id)
-    emails = (
+async def doc_payloads(
+    db: AsyncSession, viewer: User | None, documents: list[Document]
+) -> list[DocumentOut]:
+    """批量组装文档响应：一次查全部 owner、一次查全部定向共享，避免 N+1。"""
+    if not documents:
+        return []
+    owner_ids = {doc.user_id for doc in documents if doc.user_id}
+    owners: dict[int, str] = {}
+    if owner_ids:
+        owner_rows = (await db.execute(select(User.id, User.email).where(User.id.in_(owner_ids)))).all()
+        owners = {int(uid): str(email) for uid, email in owner_rows}
+    doc_ids = [doc.id for doc in documents]
+    shared_map: dict[int, list[str]] = {doc_id: [] for doc_id in doc_ids}
+    share_rows = (
         await db.execute(
-            select(User.email)
-            .join(DocumentShare, DocumentShare.user_id == User.id)
-            .where(DocumentShare.document_id == document.id)
+            select(DocumentShare.document_id, User.email)
+            .join(User, DocumentShare.user_id == User.id)
+            .where(DocumentShare.document_id.in_(doc_ids))
             .order_by(User.email)
         )
-    ).scalars().all()
-    data.shared_with = list(emails)
-    return data
+    ).all()
+    for doc_id, email in share_rows:
+        shared_map.setdefault(int(doc_id), []).append(str(email))
+    payloads: list[DocumentOut] = []
+    for doc in documents:
+        data = DocumentOut.model_validate(doc)
+        data.owner_email = owners.get(doc.user_id)
+        data.is_owner = bool(viewer and doc.user_id == viewer.id)
+        data.shared_with = shared_map.get(doc.id, [])
+        payloads.append(data)
+    return payloads
+
+
+async def _doc_payload(db: AsyncSession, viewer: User | None, document: Document) -> DocumentOut:
+    return (await doc_payloads(db, viewer, [document]))[0]
 
 
 @router.get("/documents", response_model=list[DocumentOut])
 async def documents(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     items = await list_documents(db, user.id)
-    return [await _doc_payload(db, user, item) for item in items]
+    return await doc_payloads(db, user, items)
+
+
+@router.get("/categories", response_model=CategoryResponse)
+async def categories(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> CategoryResponse:
+    """标准分类 + 自定义分类 + 后台元数据覆盖，并给出各自文档数。"""
+    from app.services.category_service import category_counts, list_category_rows
+
+    rows = await list_category_rows(db, user.id)
+    total = sum(row["count"] for row in rows)
+    return CategoryResponse(
+        categories=[CategoryItem(**row) for row in rows],
+        total_documents=total,
+        total_categories=len(rows),
+    )
 
 
 @router.post("/documents", response_model=DocumentOut)
@@ -65,7 +103,10 @@ async def upload_document(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentOut:
-    raw = await file.read()
+    try:
+        raw = await read_upload_limit(file)
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     if not raw:
         raise HTTPException(status_code=400, detail="文件是空的")
     try:
@@ -285,12 +326,17 @@ async def overwrite_document(
     if not await _can_manage(db, user, document):
         raise HTTPException(status_code=403, detail="只有文档所有者可以覆盖更新")
     if file is not None:
-        raw = await file.read()
+        try:
+            raw = await read_upload_limit(file)
+        except UploadTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         if not raw:
             raise HTTPException(status_code=400, detail="文件是空的")
         try:
             text = extract_text(file.filename or document.filename, raw)
-        except Exception as exc:  # noqa: BLE001
+        except UploadTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"文件解析失败：{exc}") from exc
         document.content_type = file.content_type or document.content_type
         default_note = f"上传 {file.filename or '新文件'} 覆盖"

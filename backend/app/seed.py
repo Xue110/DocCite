@@ -1,8 +1,9 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Announcement, Chunk, Document, SystemSetting, User
+from app.models import Announcement, Chunk, Document, DocumentVersion, SystemSetting, User
 from app.security import hash_password
+from app.services.document_catalog import SAMPLE_DOCUMENTS
 from app.services.documents import build_chunk_rows
 from app.services.runtime import DEFAULT_PROMPT
 
@@ -92,6 +93,18 @@ async def _ensure_shared_doc(db: AsyncSession, owner_id: int, filename: str, cat
     await db.flush()
     for row in build_chunk_rows(document.id, owner_id, content):
         db.add(Chunk(**row))
+    db.add(
+        DocumentVersion(
+            document_id=document.id,
+            version=1,
+            filename=filename,
+            content_type="text/markdown",
+            content=content,
+            char_count=len(content),
+            note="初始版本",
+            created_by=owner_id,
+        )
+    )
 
 
 async def seed_system(db: AsyncSession) -> None:
@@ -103,6 +116,9 @@ async def seed_system(db: AsyncSession) -> None:
     await _ensure_user(db, "editor@example.com", "editor1234", "editor")
     await _ensure_shared_doc(db, admin.id, "DocCite共享手册.md", "产品手册", HANDBOOK)
     await _ensure_shared_doc(db, admin.id, "企业问答规范.md", "制度规范", SHARED_POLICY)
+    # 每个标准分类都准备可检索的示例文档，按文件名幂等导入，重复启动不会产生重复数据
+    for filename, category, content in SAMPLE_DOCUMENTS:
+        await _ensure_shared_doc(db, admin.id, filename, category, content)
 
     defaults = {
         "system_prompt": DEFAULT_PROMPT,
@@ -113,6 +129,7 @@ async def seed_system(db: AsyncSession) -> None:
         "rag_top_k": "4",
         "rag_min_score": "0.18",
         "agent_max_steps": "6",
+        "allow_registration": "false",
     }
     for key, value in defaults.items():
         if await db.get(SystemSetting, key) is None:

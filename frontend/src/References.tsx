@@ -34,11 +34,16 @@ export function References({
                     onOpen?.(item)
                   }}
                 >
-                  [{index + 1}] {item.filename} · 第{item.chunk_index + 1}段
+                  [{index + 1}] {item.label || `${item.filename} · 第${item.chunk_index + 1}段`}
                 </button>
                 <span className="reference-score">相似度 {formatScore(item.score)}</span>
               </div>
-              {open && <p className="reference-quote">{item.quote}</p>}
+              {open && (
+                <>
+                  <p className="reference-quote">{item.quote}</p>
+                  {item.source_url && <a className="reference-source" href={item.source_url} target="_blank" rel="noreferrer">查看原文链接 ↗</a>}
+                </>
+              )}
             </li>
           )
         })}

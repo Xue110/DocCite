@@ -6,7 +6,21 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 class TokenOut(BaseModel):
     access_token: str
+    refresh_token: str = ""
     token_type: str = "bearer"
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=10)
+
+
+class LogoutIn(BaseModel):
+    refresh_token: str = ""
+
+
+class ChangePasswordIn(BaseModel):
+    old_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=6, max_length=72)
 
 
 class UserCreate(BaseModel):
@@ -129,6 +143,43 @@ class DocumentOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class CategoryItem(BaseModel):
+    name: str
+    description: str = ""
+    icon: str = "folder"
+    tone: str = "slate"
+    sort_order: int = 100
+    count: int = 0
+    standard: bool = False
+
+
+class CategoryResponse(BaseModel):
+    categories: list[CategoryItem]
+    total_documents: int = 0
+    total_categories: int = 0
+
+
+class CategoryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = ""
+    icon: str = "folder"
+    tone: str = "slate"
+    sort_order: int = 100
+
+
+class CategoryUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    icon: str | None = None
+    tone: str | None = None
+    sort_order: int | None = None
+
+
+class CategoryMerge(BaseModel):
+    source: str
+    target: str
+
+
 class ChunkOut(BaseModel):
     id: int
     document_id: int
@@ -150,6 +201,10 @@ class Citation(BaseModel):
     document_id: int
     filename: str
     chunk_index: int
+    heading_path: str = ""
+    page_no: int | None = None
+    source_url: str = ""
+    label: str = ""
     quote: str
     score: float
 
@@ -340,6 +395,7 @@ class SettingsUpdate(BaseModel):
     agent_max_steps: int | None = None
     system_prompt: str = ""
     site_name: str = ""
+    allow_registration: bool | None = None
     vision_engine: str = ""
     vision_model: str = ""
     baidu_vision_api_key: str = ""
@@ -357,6 +413,11 @@ class SettingsUpdate(BaseModel):
     smtp_from: str = ""
     smtp_security: str = ""
     webhook_url: str = ""
+    embedding_provider: str = ""
+    embedding_model: str = ""
+    embedding_base_url: str = ""
+    monthly_budget_yuan: float | None = None
+    llm_retry_max: int | None = None
     clear_vision_keys: bool = False
     clear_storage_keys: bool = False
 
@@ -377,6 +438,10 @@ class AutomationOut(BaseModel):
     time_of_day: str = "09:00"
     weekday: int | None = None
     day_of_month: int | None = None
+    weekdays: str = ""
+    month_of_year: int | None = None
+    holiday_policy: str = "ignore"
+    schedule_text: str = ""
     recipients: str = ""
     enabled: bool = True
     next_run_at: datetime | None = None

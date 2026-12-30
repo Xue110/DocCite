@@ -9,6 +9,7 @@ from email.message import EmailMessage
 import httpx
 
 from app.services.runtime import get_runtime
+from app.services.ssrf import SSRFError, validate_public_url
 
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 MAX_SUBJECT = 200
@@ -100,8 +101,12 @@ async def send_webhook(text: str) -> dict:
     url = (get_runtime().webhook_url or "").strip()
     if not url:
         raise NotifyError("群机器人 Webhook 尚未配置，请联系管理员在后台填写")
-    if not url.lower().startswith(("http://", "https://")):
-        raise NotifyError("群机器人 Webhook 地址格式不正确")
+    try:
+        await validate_public_url(url)
+    except SSRFError as exc:
+        raise NotifyError(f"群机器人 Webhook 地址不安全：{exc}") from exc
+    except ValueError as exc:
+        raise NotifyError("群机器人 Webhook 地址格式不正确") from exc
     content = (text or "").strip()
     if not content:
         raise NotifyError("推送内容不能为空")
@@ -109,7 +114,7 @@ async def send_webhook(text: str) -> dict:
         content = f"{content[:1780]}\n…（内容过长已截断）"
     payload = {"msgtype": "text", "text": {"content": content}}
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             response = await client.post(url, json=payload)
     except httpx.HTTPError as exc:
         raise NotifyError(f"群机器人推送失败：{str(exc)[:160]}") from exc

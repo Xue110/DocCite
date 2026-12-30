@@ -21,6 +21,8 @@ from app.schemas import (
     TodoOut,
 )
 from app.security import get_current_user
+from app.services.agent_audit import log_event, log_step
+from app.services.automations import automation_to_dict, schedule_options
 from app.services.agent import (
     TOOL_REGISTRY,
     build_history,
@@ -61,7 +63,16 @@ async def list_automations(user: User = Depends(get_current_user), db: AsyncSess
     result = await db.execute(
         select(Automation).where(Automation.user_id == user.id).order_by(Automation.id.desc()).limit(20)
     )
-    return list(result.scalars())
+    return [automation_to_dict(item, user.email) for item in result.scalars()]
+
+
+@router.get("/automations/options")
+async def automation_options(user: User = Depends(get_current_user)) -> dict:
+    """前台可查看的周期能力（频率、节假日策略、日历覆盖范围）。"""
+    from app.services.calendar_cn import get_calendar
+
+    cal = get_calendar()
+    return {**schedule_options(), "calendar": {"sources": cal.sources, **cal.coverage()}}
 
 
 @router.get("/runs", response_model=list[AgentRunOut])
@@ -104,6 +115,7 @@ async def start_run(
     db.add(run)
     await db.flush()
     await db.refresh(run, attribute_names=["steps"])
+    log_event(db, user_id=run.user_id, run_id=run.id, goal=payload.goal, action="run_started", status="info", detail={"parent_id": run.parent_id})
     # 先落库一条“执行中”的任务记录，这样模型超时等失败也能在历史里留下 failed 记录
     await db.commit()
     await db.refresh(run, attribute_names=["steps"])
@@ -121,6 +133,15 @@ async def start_run(
             if failed is not None:
                 failed.status = "failed"
                 failed.result = f"执行失败：{exc}"
+                log_event(
+                    db,
+                    user_id=user_id,
+                    run_id=run_id,
+                    goal=failed.goal,
+                    action="run_failed",
+                    status="failed",
+                    detail={"error": str(exc)[:500]},
+                )
                 await db.commit()
         except Exception:
             logger.exception("标记助手任务 %s 失败状态时出错", run_id)
@@ -252,14 +273,15 @@ async def approve_run(
     if not payload.approved:
         run.status = "rejected"
         run.result = "已拒绝执行，没有修改任何数据。"
-        db.add(
-            AgentStep(
-                run_id=run.id,
-                step_index=next_index,
-                kind="approval_result",
-                payload={"approved": False, "calls": calls},
-            )
+        rejected_step = AgentStep(
+            run_id=run.id,
+            step_index=next_index,
+            kind="approval_result",
+            payload={"approved": False, "calls": calls},
         )
+        db.add(rejected_step)
+        await db.flush()
+        log_step(db, run, rejected_step)
         await db.commit()
         loaded = await load_run(db, user.id, run.id)
         assert loaded is not None
@@ -277,6 +299,17 @@ async def approve_run(
             detail=f"「{'、'.join(sensitive_labels)}」属于敏感操作，请输入「确认执行」完成二次确认",
         )
 
+    log_event(
+        db,
+        user_id=user.id,
+        run_id=run.id,
+        goal=run.goal,
+        action="approval_approved",
+        category="approval",
+        status="approved",
+        detail={"calls": [str(call.get("name") or "") for call in calls]},
+    )
+
     for offset, call in enumerate(calls):
         name = str(call.get("name") or "")
         arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
@@ -287,21 +320,23 @@ async def approve_run(
         else:
             tool_result = await execute_tool(db, user.id, name, arguments)
             ok = "error" not in tool_result
-        db.add(
-            AgentStep(
-                run_id=run.id,
-                step_index=next_index + offset,
-                kind="tool_result",
-                payload={
-                    "id": call.get("id") or f"approved_{next_index + offset}",
-                    "name": name,
-                    "label": call.get("label") or (spec.label if spec else name),
-                    "ok": ok,
-                    "approved": True,
-                    "result": tool_result,
-                },
-            )
+        approved_step = AgentStep(
+            run_id=run.id,
+            step_index=next_index + offset,
+            kind="tool_result",
+            payload={
+                "id": call.get("id") or f"approved_{next_index + offset}",
+                "name": name,
+                "label": call.get("label") or (spec.label if spec else name),
+                "risk": spec.risk if spec else str(call.get("risk") or ""),
+                "ok": ok,
+                "approved": True,
+                "result": tool_result,
+            },
         )
+        db.add(approved_step)
+        await db.flush()
+        log_step(db, run, approved_step)
     await db.flush()
     run = await load_run(db, user.id, run.id)
     assert run is not None

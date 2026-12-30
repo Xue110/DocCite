@@ -83,6 +83,10 @@ class Chunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float]] = mapped_column(JSON)
+    embedding_profile: Mapped[str] = mapped_column(String(80), default="local:hash-v1", index=True)
+    heading_path: Mapped[str] = mapped_column(String(300), default="")
+    page_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_url: Mapped[str] = mapped_column(String(500), default="")
     document: Mapped[Document] = relationship(back_populates="chunks")
 
 
@@ -109,6 +113,7 @@ class Todo(Base):
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     due_notified: Mapped[bool] = mapped_column(Boolean, default=False)
     due_error: Mapped[str] = mapped_column(Text, default="")
+    due_retry_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -267,12 +272,13 @@ class Reminder(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     channel: Mapped[str] = mapped_column(String(20), default="email")
     error: Mapped[str] = mapped_column(Text, default="")
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Automation(Base):
-    """周期自动化任务：按天/周/月定时执行助手式的任务并把结果发邮件给收件人。"""
+    """周期自动化任务：按天/周/月/年/工作日/节假日定时执行助手式的任务并把结果发邮件给收件人。"""
 
     __tablename__ = "automations"
 
@@ -284,12 +290,17 @@ class Automation(Base):
     time_of_day: Mapped[str] = mapped_column(String(5), default="09:00")
     weekday: Mapped[int] = mapped_column(Integer, nullable=True)
     day_of_month: Mapped[int] = mapped_column(Integer, nullable=True)
+    weekdays: Mapped[str] = mapped_column(String(40), default="")
+    month_of_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    holiday_policy: Mapped[str] = mapped_column(String(20), default="ignore")
     recipients: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_status: Mapped[str] = mapped_column(String(20), default="")
     last_result: Mapped[str] = mapped_column(Text, default="")
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    dead_letter: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -358,3 +369,77 @@ class EvalCase(Base):
     expect_any: Mapped[list] = mapped_column(JSON, default=list)
     source: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentActionLog(Base):
+    """智能助手的扁平操作记录：每一次工具调用、结果、审批与任务状态变化各一条。
+
+    刻意不设外键，任务或用户被删除后审计记录仍然保留；user_id / run_id 仅用于检索。
+    """
+
+    __tablename__ = "agent_action_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    run_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    step_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    action_label: Mapped[str] = mapped_column(String(120), default="")
+    category: Mapped[str] = mapped_column(String(20), default="tool", index=True)
+    risk: Mapped[str] = mapped_column(String(20), default="")
+    status: Mapped[str] = mapped_column(String(20), default="info", index=True)
+    goal: Mapped[str] = mapped_column(String(500), default="")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class RefreshToken(Base):
+    """刷新令牌：只保存哈希，支持轮换、重用检测与按设备吊销。"""
+
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_agent: Mapped[str] = mapped_column(String(120), default="")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CategoryMeta(Base):
+    """文档分类元数据：支持后台改名、合并、排序与配色（含标准分类覆盖）。"""
+
+    __tablename__ = "category_meta"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    origin_name: Mapped[str] = mapped_column(String(80), default="", index=True)
+    description: Mapped[str] = mapped_column(String(200), default="")
+    icon: Mapped[str] = mapped_column(String(40), default="folder")
+    tone: Mapped[str] = mapped_column(String(40), default="slate")
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    standard: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SystemLog(Base):
+    """系统运行日志：接口异常、业务报错与后台事件，支持后台列表与大屏展示。"""
+
+    __tablename__ = "system_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    level: Mapped[str] = mapped_column(String(16), default="error", index=True)
+    category: Mapped[str] = mapped_column(String(40), default="system", index=True)
+    request_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    method: Mapped[str] = mapped_column(String(12), default="")
+    path: Mapped[str] = mapped_column(String(300), default="")
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    summary: Mapped[str] = mapped_column(String(400), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    hint: Mapped[str] = mapped_column(String(400), default="")
+    location: Mapped[str] = mapped_column(String(200), default="")
+    stack: Mapped[str] = mapped_column(Text, default="")
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    client_ip: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

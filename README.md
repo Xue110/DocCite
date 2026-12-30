@@ -2,6 +2,15 @@
 
 企业文档问答平台。前台给员工对话、检索、图片识别和执行任务；后台给管理员配置模型、视觉识别与图片存储服务，维护共享知识库、管理角色权限并审计运行情况。
 
+## 最近更新（安全加固 · 可观测性 · 运维）
+
+- **可观测性**：错误提示升级为「中文问题 + 异常类型 + 出错位置（文件:行号 函数）+ 处理建议 + 排查编号」；日志同时输出控制台与轮转文件 `backend/logs/doccite.log`，4xx/5xx 统一入库 `system_logs`；后台新增「系统日志」页（筛选、统计、详情堆栈、原始日志）与全屏深色「监控大屏」。
+- **登录与令牌**：移除内置默认签名密钥（未配置时自动生成并持久化，Docker 下强制显式配置）；访问令牌 30 分钟 + 刷新令牌轮换/重用吊销；新增改密、登出吊销与失败锁定、接口限流。
+- **检索升级**：支持 OpenAI 兼容 Embedding 与本地 n-gram 降级、pgvector HNSW 索引与版本切换重建、按标题层级 / 页码 / 来源链接的结构化切片与精确引用。
+- **调度与稳定性**：提醒、待办到期提醒与周期任务采用数据库原子抢占（多实例不重复发送）+ 指数退避重试 + 死信告警；配置修改通过 `config_version` 多 worker 热同步；模型调用带熔断、重试与月度预算，SSE 带心跳、断连停止与前端自动重连。
+- **工程化**：Alembic 迁移（`0001`–`0005`）、SQLite 内存集成测试与端到端用例、备份与日志清理脚本、GitHub Actions CI、上传/出站请求安全基线（大小限制、分页上限、SSRF 逐跳校验）。
+- **前端体验**：拆分后台页面与公共布局组件，全局 ErrorBoundary、统一空态/骨架屏、后台分类管理、周期任务与节假日可视化配置。
+
 ## 你将看到什么
 
 1. **智能问答**：流式对话、回答耗时与逐条引用、划词/整句引用、消息复制与重新生成、从任意消息分支新对话；支持上传/拖拽/粘贴图片进行图文问答（自动调用视觉识别并把结果作为上下文）。
@@ -34,11 +43,15 @@
 - 提醒时间按北京时间（UTC+8）存储与展示；未配置 SMTP 时会明确提示需要管理员配置，不会假装发送成功。
 - 提醒支持发送渠道：`email` 邮件、`webhook` 群机器人、`both` 两者都发；助手会根据“发到群里 / 企业微信 / 钉钉”等说法自动选择。
 
-## 周期自动化任务
+## 智能周期任务与节假日日历
 
-- 助手可以按「每天 / 每周 / 每月 + 固定时间」创建周期任务（如“每周一早上 9 点把最近文档汇总发给我”），对应工具 `create_automation`、`list_automations`、`cancel_automation`。
-- 每条周期任务保存标题、任务说明、频率、时间、星期/日期与收件人；后台调度器每 30 秒检查一次，到点后由模型结合知识库最近文档生成邮件主题与正文并发送给收件人，执行结果（成功/失败及摘要）与下次执行时间记录在任务上。
-- 助手页侧栏会列出已启用的周期任务、调度规则与下次执行时间；`GET /api/agent/automations` 返回当前用户的周期任务。
+- 助手可以按固定时间创建周期任务（如“每个工作日 19 点把最近文档汇总发给我”），对应工具 `create_automation`、`list_automations`、`cancel_automation`；执行时由模型结合知识库最近文档生成邮件主题与正文并发送给收件人，调度器每 30 秒检查一次，执行结果与下次执行时间记录在任务上。
+- **频率**：`daily` 每天、`weekly` 每周（`weekdays` 可一次指定多个星期，如 `[0,1,2,3,4]` 表示周一到周五，无需拆成 5 条任务）、`monthly` 每月（`day_of_month`，超出当月天数自动取月末）、`yearly` 每年（`month_of_year` + `day_of_month`，2 月 29 日在平年取 2 月 28 日）、`workday` **每个工作日**、`holiday` **仅法定节假日**。
+- **节假日策略**（任意频率可叠加 `holiday_policy`）：`ignore` 不判断、`skip_holiday` 跳过法定节假日、`shift_workday` 遇周末或节假日顺延到之后最近工作日、`only_holiday` 仅节假日执行。
+- **工作日语义**：`workday` 会自动跳过周末与法定节假日，并在**调休上班的周末照常执行**；「仅工作日且不含节假日」用一条 `workday` 任务即可，不需要「周一至周五各一条」这种折中。
+- 节假日数据由 `app/services/calendar_cn.py` 统一提供：内置 2026 年国务院办公厅节假日安排（含调休上班日）+ 可选依赖 `chinese-calendar` 官方数据（当前覆盖 2004–2027 年）；管理员可在后台维护**自定义覆盖日期**（额外放假日 / 调休上班日，存 `system_settings.calendar_overrides`），用于官方数据未发布的年份或企业特殊安排。普通周末不会被误判为法定节假日。
+- 后台「周期任务与节假日」页（`admin.ops` 权限）可查看**全部用户**的周期任务、启停/编辑/删除、编辑时**预览未来 5 次执行时间**（含当天日历标签），并查看节假日分组、调休上班日与维护覆盖日期；`?tab=calendar` 可直达日历页签。接口：`GET /api/admin/automations`、`PATCH/DELETE /api/admin/automations/{id}`、`POST /api/admin/automations/preview`、`GET/PUT /api/admin/calendar`。
+- 助手页侧栏会列出已启用的周期任务、完整调度描述与下次执行时间；`GET /api/agent/automations` 返回当前用户的周期任务，`GET /api/agent/automations/options` 返回频率、策略与日历覆盖范围。
 - 周期任务、待办到期提醒的时间均按北京时间无时区存储，接口输出带 `+08:00`。
 
 ## 待办指派与到期提醒
@@ -51,9 +64,16 @@
 - 后台「模型与密钥 → 群机器人推送」填写 Webhook 地址即可，密钥形态保存、页面只显示掩码，支持发送测试消息（`POST /api/admin/settings/test-webhook`）。
 - 企业微信与钉钉群机器人都使用通用 `text` 消息格式；保存后，群提醒与待办到期通知会推送到该群。
 
+## 文档分类与上传引导
+
+- 内置 10 个标准分类：产品手册、制度规范、技术文档、项目方案、会议纪要、培训资料、客户案例、市场报告、合同与法务、常见问题；每个分类都有可检索的中文示例文档，启动时由 `seed_system` 按文件名幂等导入为共享文档（含 v1 版本与切片）。
+- 「我的文档」点「上传文档」或「导入链接」会打开上传弹窗：第一步在彩色分类卡片里选分类（显示说明与已有文档数，可搜索筛选、可新建自定义分类），第二步选文件（点击或拖拽）或填网页链接，底部实时显示「将归入分类」。工具栏也有「上传分类：xxx」入口，可直接打开弹窗。
+- 分类筛选下拉带文档数量，文档列表用按分类配色的标签显示分类；`GET /api/knowledge/categories` 返回标准分类、自定义分类与各自的可见文档数。
+- 示例文档内容集中在 `backend/app/services/document_catalog.py`，新增分类或文档后重启后端即可生效，重复启动不会产生重复数据。
+
 ## 网页链接入库
 
-- 「我的文档」页工具栏可粘贴网页链接（`POST /api/knowledge/documents/url`），后端抓取 HTML 并抽取标题与正文，作为 Markdown 文档入库并切片检索。
+- 「我的文档」点「导入链接」，在上传弹窗的「网页链接」页签粘贴地址（`POST /api/knowledge/documents/url`），后端抓取 HTML 并抽取标题与正文，作为 Markdown 文档入库并切片检索；分类与文件上传共用同一套分类选择。
 - 仅支持 http/https 公网地址，拒绝 localhost / 内网 IP；单个链接最多抓取 2MB、保留约 6 万字。
 
 ## 效率与安全扩展（九项）
@@ -73,6 +93,15 @@
 - 每次真实模型调用都会写一条 `usage_logs`：知识问答（rag）、智能问答（chat）、结构化抽取（extract）、智能助手（agent，每一步都计）、周期任务（automation）、评测（eval，所有调用模型的用例）、视觉识别（vision）。
 - 费用按 token 用量 × 后台「模型与密钥」里的单价折算：未命中缓存的输入、命中缓存的输入、输出三档分别计价；默认值对应 DeepSeek-V4-Pro 折后价（3 / 0.025 / 6 元每百万 token），以云厂商账单为准。
 - 网关返回的 usage 里若带缓存命中字段（`prompt_tokens_details.cached_tokens` 或 `prompt_cache_hit_tokens`），会自动按缓存单价计算。
+- 模型目录中的每条模型可单独填写「输入 / 缓存输入 / 输出」单价（元 / 百万 token）；`estimate_cost` 按实际调用模型查价，未填单价才回退到默认或便宜模型两档。后台「模型与密钥」可设置月度预算上限（0 为不限），达到上限后文本问答与助手调用返回 403 提示。
+- 模型调用复用全局 `httpx.AsyncClient` 连接池，对超时与 429/5xx 做有限退避重试；连续失败 5 次触发 30 秒熔断，避免雪崩。
+
+## 智能助手操作记录
+
+- 助手的每一次动作都会写一条 `agent_action_logs`：发起任务、每次工具调用及其结果、等待/通过/拒绝审批、任务完成/失败/中止；字段包含用户、所属任务、操作名与中文名、分类、风险、状态、任务目标以及参数/结果详情（超长内容自动截断）。
+- 与 `agent_steps` 的逐步回放互补：操作记录是扁平的全局流水，刻意不设外键，任务或用户删除后审计记录仍保留；服务启动时会把已有 `agent_steps` 历史自动回填一次。
+- 后台「会话与调用 → 助手操作记录」默认展示**全部用户**的记录，支持按用户、操作、状态、类型（工具/审批/任务）、风险、时间范围与关键词（任务目标 / 操作 / 用户邮箱）组合筛选，服务端分页；点「查看」可看该次操作的参数与结果 JSON。
+- 接口 `GET /api/admin/agent-actions`（`admin.audit` 权限）返回 `items / total / limit / offset / filters`，筛选项（用户、操作、状态、类型、风险）随响应一并返回。
 
 ## 界面组件（Ant Design）
 
@@ -84,10 +113,43 @@
 
 ## 错误提示
 
-- 后端统一异常处理：`LLMError` 按原状态码返回 JSON（如 `504 {"detail": "模型请求超时，请稍后重试"}`）；其余未捕获异常返回 `500 {"detail": "服务器内部错误（METHOD /path）：异常类型: 消息"}` 并写入服务端日志，不再只返回无信息的纯文本 `Internal Server Error`。
+- 后端统一异常处理：`LLMError` 按原状态码返回 JSON（如 `504 {"detail": "模型请求超时，请稍后重试"}`）；业务异常保留 `detail` 明细；参数校验（422）翻译为「字段名：缺少必填字段 / 类型不正确」等中文说明。未预期异常返回 `500`，`detail` 直接说明「什么问题（异常类型 + 原始报错）+ 出错位置（文件:行号 函数）+ 处理建议 + 排查编号」，例如 `服务端处理数据类型不匹配：TypeError: ...；出错位置 app/routers/knowledge.py:64 doc_payloads；建议：...（排查编号 9c89bdcd0e3b）`，完整堆栈只写入日志文件与后台日志详情。所有响应都带 `X-Request-ID` 头，前端错误提示会附带排查编号。
 - 助手任务执行中出现异常（如模型超时）时，该任务会被标记为 `failed`，`result` 记为「执行失败：<原因>」，不会留下一直「执行中」的记录。
 - 前端 `request()` 与流式对话统一解析错误体：优先取后端 `detail`，其次解析 422 字段校验错误，最后退回原始响应文本，按「真实原因（HTTP 状态码）」展示；页面内错误区域与 `message.error` 弹窗同时显示（相同文案自动去重）。连不上后端时提示「无法连接后端服务」。
 - 模型请求超时时间由 `system_settings.llm_timeout_seconds` 控制（默认 45 秒）。
+
+## 系统日志与监控大屏
+
+- **日志落盘**：后端日志同时输出到控制台与轮转文件 `backend/logs/doccite.log`（单文件 5MB、保留 5 份，可用环境变量 `DOCCITE_LOG_DIR` 调整目录），包含访问日志、慢请求告警、uvicorn 启动日志与异常堆栈。
+- **结构化日志表**：所有 `4xx`（登录失败的 401、业务 400/403/409/413/422/429 等，探测性质 401/404 不记）写为 `warning`，`5xx` 写为 `error`，流式问答中途失败与后台事件也会入库到 `system_logs`；每条包含级别、分类、排查编号、请求方法与路径、状态码、可读问题、报错明细、处理建议、出错位置、完整堆栈、耗时与客户端 IP。
+- **后台「系统日志」页**（`/admin/logs`，需要 `admin.ops`）：顶部统计卡片（近 24 小时错误/警告/总量、日志文件大小与最近写入），支持按级别、分类、时间范围、关键字（问题/报错/路径/出错位置）与排查编号筛选、分页、每 5 秒自动刷新；点击任意一条打开详情弹窗查看「问题原因 / 处理建议 / 完整堆栈」，可一键复制排查编号；也可直接查看后端原始日志文件末尾内容。
+- **监控大屏**（`/admin/logs/screen`）：全屏深色大屏，每 5 秒自动刷新，展示近 24 小时 / 7 天 / 30 天的错误与警告趋势、日志分类分布、TOP 出错接口、TOP 错误原因与实时日志流，适合挂在值班屏上观察。
+- **接口**：`GET /api/admin/logs`（筛选分页）、`GET /api/admin/logs/summary?days=1`（统计汇总）、`GET /api/admin/logs/{id}`（详情含堆栈）、`GET /api/admin/logs/raw?lines=200`（原始日志文件尾部）。
+
+## 安全基线
+
+- **签名密钥**：不再内置可预测的默认 `SECRET_KEY`；未配置时自动生成 48 字节随机密钥并保存到本机 `LOCALAPPDATA/knowledge-workbench/doccite_secret.key`（权限 0600），重启后复用。设置 `REQUIRE_SECRET_KEY=true` 可强制要求通过环境变量配置至少 32 字节的随机密钥（Docker Compose 已默认强制）。
+- **登录与注册**：自助注册默认关闭，由管理员在「用户管理 → 新增用户」开通账号；可在「模型与密钥 → 允许前台自助注册」决定是否开放。登录按邮箱与 IP 双维度限流，连续失败 5 次锁定 5 分钟；注册、刷新、改密均有频率限制。
+- **令牌与登出**：访问令牌有效期 30 分钟，刷新令牌随机生成、数据库仅存 SHA-256 哈希、14 天有效且每次刷新轮换；检测到旧刷新令牌被重用会吊销该用户全部令牌。侧边栏提供「改密」（改密后其他设备登录态全部失效）与「退出」（服务端吊销当前刷新令牌）；前端在 401 时自动刷新重试，彻底失效时清态跳登录页。
+- **上传与出站请求**：文档/图片上传流式分块读取，单文件上限 10MB，PDF 最多 200 页且拒绝加密文件；网页链接入库与群机器人 Webhook 都经过逐跳 SSRF 校验（DNS 解析全部 A/AAAA 记录，拒绝私网、回环、链路本地、元数据地址及 80/443 以外端口，重定向最多 3 跳）。
+
+## 当前时间与消息展示
+
+- 智能问答、知识问答、智能助手的 system prompt 都由 `services/clock.py` 注入当前北京时间（UTC+8，含星期），并明确要求模型据此回答日期、时间、星期几以及「今天/明天/下周几」等相对时间换算，不再出现「无法获取实时时间」。
+- 聊天消息气泡只显示回答用时，不显示本次 token 消耗；token 用量仍完整写入 `usage_logs`，后台「评测与费用」与统计口径不受影响。
+
+## 检索、稳定性与运维
+
+- **真实语义检索**：后台「模型与密钥 → 检索与提示词」可配置 `embedding_provider`（local / remote / auto）、`embedding_model` 与 `embedding_base_url`；配置了模型与 API Key 后批量调用 OpenAI 兼容的 `/embeddings` 接口，失败自动降级本地向量。本地向量升级为 n-gram 词频加权，相似度计算用 numpy 批量矩阵完成；PostgreSQL 下维护 `embedding_vec` 列与 pgvector HNSW 索引做候选召回。切换模型后 `chunks.embedding_profile` 会标记过期，服务启动自动重建或在「文档分类管理 → 重建过期向量索引」手动触发（`POST /api/admin/reindex-embeddings`）。
+- **结构化切片与精确引用**：Markdown 按 `#` 标题层级记录 `heading_path`，PDF 逐页记录 `page_no`，网页入库记录 `source_url`；引用列表显示「文件名 / 标题路径 / 页码 / 段落号」，可展开原文与来源链接。
+- **分类管理**：后台「文档分类管理」支持新建分类、改名（自动同步已有文档）、配色、排序、合并与删除空分类；前台「我的文档」上传弹窗与分类筛选实时读取同一套目录。
+- **调度互斥与重试**：提醒、待办到期提醒与周期任务采用数据库原子条件更新抢占，多实例部署不会重复发送；执行失败按 1/2/4 分钟指数退避重试，超过 3 次重试标记死信并向群机器人发告警（若已配置）。
+- **配置热同步**：`system_settings.config_version` 随后台保存递增，每个 worker 每 5 秒检测版本变化并重载运行时配置，不再只在一个进程里生效。
+- **流式问答可靠性**：SSE 每 15 秒发送心跳注释行，服务端检测客户端断连即关闭上游流并停止落库与计费；前端在连接中断时自动以 `retry=true` 重连一次（不会重复插入用户消息），并全局包裹 ErrorBoundary、统一空态与骨架屏。
+- **数据库迁移**：`backend/alembic.ini` + `backend/migrations/` 统一管理表结构变更，已执行到 `0005_system_logs`；`bootstrap.prepare_schema` 仍保留幂等补列以兼容直接启动。日常迁移命令：`cd backend && python -m alembic upgrade head`。
+- **健康检查与可观测性**：`GET /api/health` 检查数据库、调度器、模型、向量配置与节假日覆盖范围；所有响应带 `X-Request-ID` 与 `X-Response-Time-Ms`，服务端记录结构化访问日志，超过 1.5 秒的请求自动告警。
+- **备份与清理**：`python scripts/backup_db.py` 调用 mysqldump/pg_dump 压缩归档并保留最近 14 份；`python scripts/cleanup_logs.py --days 180` 统计过期日志，加 `--apply` 才删除 `usage_logs` / `agent_action_logs` / `vision_events` / `system_logs`。节假日官方库覆盖到 2027 年，剩余不足 90 天时 /api/health 与后台日历页显示更新提醒。
+- **CI**：`.github/workflows/ci.yml` 在 push / PR 时运行 pytest（含 SQLite 内存集成测试）与前端 lint + build。
 
 ## 本地启动（Windows，无需 Docker）
 
@@ -150,6 +212,9 @@ npm run dev
 ```powershell
 cd D:\后端\python\knowledge-workbench
 copy .env.example .env
+# Docker Compose 要求显式设置 SECRET_KEY 与 POSTGRES_PASSWORD，例如：
+# powershell: (openssl rand -hex 32) 或在 .env 中写入 SECRET_KEY=<至少32字节随机字符串>
+#             POSTGRES_PASSWORD=<数据库密码>
 docker compose up --build
 ```
 
@@ -173,11 +238,17 @@ powershell -File .\scripts\demo.ps1
 
 ```
 backend/            FastAPI 后端（路由、服务、模型、测试）
-  app/routers/      auth、chat、conversations、documents、knowledge、admin、vision 等
-  app/services/     llm、vision、oss、rbac、runtime 等
-frontend/src/       React + TypeScript 前端（App.tsx、admin.tsx、Vision.tsx、VisionHistory.tsx、SearchSelect.tsx、api.ts、index.css）
+  app/routers/      auth、chat、knowledge、admin、agent、automation_admin、category_admin、vision 等
+  app/services/     llm、llm_guard、http_client、embeddings、vector_index、reindex、category_service、
+                    scheduler_lock、scheduler_retry、system_logs、logging_setup、vision、oss、rbac、runtime、
+                    automations、calendar_cn、agent_audit 等
+  migrations/       Alembic 迁移版本（0001-0005）
+frontend/src/       React + TypeScript 前端（App.tsx、admin.tsx、AppChrome.tsx、Vision.tsx、
+                    VisionHistory.tsx、SearchSelect.tsx、References.tsx、States.tsx、ErrorBoundary.tsx、
+                    hooks.ts、admin/ 子页面模块、api.ts、index.css）
 docs/               架构文档
-scripts/            演示脚本与初始化脚本
+scripts/            演示、备份与日志清理脚本
+.github/workflows/  CI（pytest + 前端 lint/build）
 ```
 
 ## 测试

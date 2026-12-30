@@ -1,12 +1,13 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import get_db
 from app.models import (
+    AgentActionLog,
     AgentRun,
     Announcement,
     AnswerFeedback,
@@ -36,11 +37,15 @@ from app.schemas import (
     SettingsUpdate,
     StorageConfigUpdate,
     UserAdminUpdate,
+    UserCreate,
     UserOut,
     VisionConfigUpdate,
     WebhookTestRequest,
 )
-from app.security import require_any_permission, require_permission
+from app.security import hash_password, require_any_permission, require_permission
+from app.seed import seed_user_handbook
+from app.services.agent_audit import CATEGORY_LABELS, RISK_LABELS, STATUS_LABELS
+from app.services.documents import UploadTooLargeError, read_upload_limit
 from app.services.ingest import ingest_document, reindex_document
 from app.services.llm import LLMError, complete, list_models, using_mock
 from app.services.notify import NotifyError, send_email, send_webhook
@@ -127,9 +132,12 @@ async def update_settings(
     if data.get("clear_storage_keys"):
         values["clear_storage_keys"] = "true"
     for key, value in data.items():
-        if key == "llm_cheap_model":
-            # 允许清空（取消便宜模型路由）
+        if key in {"llm_cheap_model", "embedding_model", "embedding_base_url"}:
+            # 允许清空（取消便宜模型路由 / 关闭远程向量）
             values[key] = str(value or "")
+            continue
+        if key == "allow_registration":
+            values[key] = "true" if value else "false"
             continue
         if key in {"clear_api_key", "clear_vision_keys", "clear_storage_keys"} or value is None or value == "" or value is False:
             continue
@@ -412,6 +420,26 @@ async def list_users(admin: User = Depends(require_permission("admin.users")), d
     return list(result.scalars())
 
 
+@router.post("/users", response_model=UserOut)
+async def create_user(
+    payload: UserCreate,
+    admin: User = Depends(require_permission("admin.users")),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    _ = admin
+    email = payload.email.lower()
+    exists = await db.execute(select(User).where(User.email == email))
+    if exists.scalar_one_or_none() is not None:
+        raise HTTPException(status_code=409, detail="这个邮箱已经存在")
+    user = User(email=email, password_hash=hash_password(payload.password), role="user", status="active")
+    db.add(user)
+    await db.flush()
+    await seed_user_handbook(db, user.id)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
 @router.patch("/users/{user_id}", response_model=UserOut)
 async def update_user(
     user_id: int,
@@ -452,7 +480,10 @@ async def upload_shared_document(
     admin: User = Depends(require_permission("admin.knowledge")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentOut:
-    raw = await file.read()
+    try:
+        raw = await read_upload_limit(file)
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     if not raw:
         raise HTTPException(status_code=400, detail="文件是空的")
     try:
@@ -571,6 +602,94 @@ async def list_agent_runs(admin: User = Depends(require_permission("admin.ops"))
         select(AgentRun).options(selectinload(AgentRun.steps)).order_by(AgentRun.id.desc()).limit(50)
     )
     return list(result.scalars())
+
+
+@router.get("/agent-actions")
+async def list_agent_actions(
+    user_id: int | None = None,
+    action: str = "",
+    status: str = "",
+    risk: str = "",
+    category: str = "",
+    keyword: str = "",
+    days: int = 0,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    admin: User = Depends(require_permission("admin.audit")),
+    db: AsyncSession = Depends(get_db),
+):
+    """全局智能助手操作记录：每次工具调用、结果、审批与任务状态变化都可按用户/操作等筛选。"""
+    _ = admin
+    clauses = []
+    if user_id is not None:
+        clauses.append(AgentActionLog.user_id == user_id)
+    if action:
+        clauses.append(AgentActionLog.action == action)
+    if status:
+        clauses.append(AgentActionLog.status == status)
+    if risk:
+        clauses.append(AgentActionLog.risk == risk)
+    if category:
+        clauses.append(AgentActionLog.category == category)
+    if days > 0:
+        clauses.append(AgentActionLog.created_at >= datetime.now() - timedelta(days=min(days, 365)))
+    if keyword.strip():
+        kw = f"%{keyword.strip()}%"
+        clauses.append(
+            or_(
+                AgentActionLog.goal.like(kw),
+                AgentActionLog.action.like(kw),
+                AgentActionLog.action_label.like(kw),
+                User.email.like(kw),
+            )
+        )
+
+    count_stmt = select(func.count(AgentActionLog.id)).outerjoin(User, User.id == AgentActionLog.user_id)
+    if clauses:
+        count_stmt = count_stmt.where(*clauses)
+    total = (await db.execute(count_stmt)).scalar() or 0
+
+    stmt = select(AgentActionLog, User.email).outerjoin(User, User.id == AgentActionLog.user_id)
+    if clauses:
+        stmt = stmt.where(*clauses)
+    rows = (await db.execute(stmt.order_by(AgentActionLog.id.desc()).limit(limit).offset(offset))).all()
+
+    users = (await db.execute(select(User.id, User.email).order_by(User.id))).all()
+    actions = (
+        await db.execute(
+            select(AgentActionLog.action, func.max(AgentActionLog.action_label)).group_by(AgentActionLog.action)
+        )
+    ).all()
+    return {
+        "items": [
+            {
+                "id": item.id,
+                "user_id": item.user_id,
+                "email": email or f"已删除用户 #{item.user_id}",
+                "run_id": item.run_id,
+                "step_id": item.step_id,
+                "action": item.action,
+                "action_label": item.action_label,
+                "category": item.category,
+                "risk": item.risk,
+                "status": item.status,
+                "goal": item.goal,
+                "detail": item.detail,
+                "created_at": item.created_at,
+            }
+            for item, email in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "filters": {
+            "users": [{"id": uid, "email": mail} for uid, mail in users],
+            "actions": [{"value": name, "label": label or name} for name, label in actions],
+            "statuses": [{"value": key, "label": value} for key, value in STATUS_LABELS.items()],
+            "categories": [{"value": key, "label": value} for key, value in CATEGORY_LABELS.items()],
+            "risks": [{"value": key, "label": value} for key, value in RISK_LABELS.items() if key],
+        },
+    }
 
 
 @router.get("/bad-cases", response_model=list[BadCaseOut])
@@ -736,3 +855,16 @@ async def delete_role(
     await db.delete(role)
     await db.commit()
     return {"ok": True}
+
+
+@router.post("/reindex-embeddings")
+async def reindex_embeddings(
+    force: bool = False,
+    admin: User = Depends(require_permission("admin.settings")),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """手动触发切片与向量索引重建（切换 Embedding 模型后使用）。"""
+    _ = admin
+    from app.services.reindex import reindex_stale_documents
+
+    return await reindex_stale_documents(db, force=force)
