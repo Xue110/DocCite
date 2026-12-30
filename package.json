@@ -1,0 +1,15 @@
+{
+  "name": "doccite",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "front-ui",
+    "back-ui"
+  ],
+  "scripts": {
+    "dev:front": "npm run dev --workspace front-ui",
+    "dev:back": "npm run dev --workspace back-ui",
+    "build": "npm run build --workspace front-ui && npm run build --workspace back-ui",
+    "lint": "npm run lint --workspace front-ui && npm run lint --workspace back-ui"
+  }
+}

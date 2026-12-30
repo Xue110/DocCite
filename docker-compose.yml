@@ -15,8 +15,8 @@ services:
       timeout: 5s
       retries: 10
 
-  backend:
-    build: ./backend
+  api:
+    build: ./api
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-workbench}
       USE_EMBEDDED_POSTGRES: "false"
@@ -25,7 +25,7 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://qianfan.baidubce.com/v2}
       LLM_MODEL: ${LLM_MODEL:-deepseek-v4-pro}
-      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:8080,http://127.0.0.1:8080,http://localhost:8081,http://127.0.0.1:8081
       SMS_ACCESS_KEY_ID: ${SMS_ACCESS_KEY_ID:-}
       SMS_ACCESS_KEY_SECRET: ${SMS_ACCESS_KEY_SECRET:-}
       SMS_SIGN_NAME: ${SMS_SIGN_NAME:-}
@@ -38,12 +38,27 @@ services:
       db:
         condition: service_healthy
 
-  frontend:
-    build: ./frontend
+  front-ui:
+    build:
+      context: .
+      dockerfile: front-ui/Dockerfile
+      args:
+        VITE_BACK_UI_URL: ${VITE_BACK_UI_URL:-http://localhost:8081}
     ports:
       - "8080:80"
     depends_on:
-      - backend
+      - api
+
+  back-ui:
+    build:
+      context: .
+      dockerfile: back-ui/Dockerfile
+      args:
+        VITE_FRONT_UI_URL: ${VITE_FRONT_UI_URL:-http://localhost:8080}
+    ports:
+      - "8081:80"
+    depends_on:
+      - api
 
 volumes:
   pgdata:

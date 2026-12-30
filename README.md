@@ -4,7 +4,8 @@
 
 ## 最近更新（安全加固 · 可观测性 · 运维）
 
-- **可观测性**：错误提示升级为「中文问题 + 异常类型 + 出错位置（文件:行号 函数）+ 处理建议 + 排查编号」；日志同时输出控制台与轮转文件 `backend/logs/doccite.log`，4xx/5xx 统一入库 `system_logs`；后台新增「系统日志」页（筛选、统计、详情堆栈、原始日志）与全屏深色「监控大屏」。
+- **工程结构**：后端整理为 `api/`（`app/core`、`app/db`、`app/models` 包、`app/schemas` 包、`app/api/v1/endpoints`、`app/services`）；前端拆分为独立的前台 `front-ui/`（5173）与后台 `back-ui/`（5174），共享层放在 `shared/`，两端内部按 `assets / components / hooks / pages / utils` 规范组织，使用 npm workspaces 管理。
+- **可观测性**：错误提示升级为「中文问题 + 异常类型 + 出错位置（文件:行号 函数）+ 处理建议 + 排查编号」；日志同时输出控制台与轮转文件 `api/logs/doccite.log`，4xx/5xx 统一入库 `system_logs`；后台新增「系统日志」页（筛选、统计、详情堆栈、原始日志）与全屏深色「监控大屏」。
 - **登录与令牌**：移除内置默认签名密钥（未配置时自动生成并持久化，Docker 下强制显式配置）；访问令牌 30 分钟 + 刷新令牌轮换/重用吊销；新增改密、登出吊销与失败锁定、接口限流。
 - **手机号验证码**：支持手机号 + 短信验证码注册/登录（阿里云号码认证 dypnsapi），密码登录支持邮箱 / 手机号 / 用户名；修改密码需绑定手机号验证码。
 - **检索升级**：支持 OpenAI 兼容 Embedding 与本地 n-gram 降级、pgvector HNSW 索引与版本切换重建、按标题层级 / 页码 / 来源链接的结构化切片与精确引用。
@@ -70,7 +71,7 @@
 - 内置 10 个标准分类：产品手册、制度规范、技术文档、项目方案、会议纪要、培训资料、客户案例、市场报告、合同与法务、常见问题；每个分类都有可检索的中文示例文档，启动时由 `seed_system` 按文件名幂等导入为共享文档（含 v1 版本与切片）。
 - 「我的文档」点「上传文档」或「导入链接」会打开上传弹窗：第一步在彩色分类卡片里选分类（显示说明与已有文档数，可搜索筛选、可新建自定义分类），第二步选文件（点击或拖拽）或填网页链接，底部实时显示「将归入分类」。工具栏也有「上传分类：xxx」入口，可直接打开弹窗。
 - 分类筛选下拉带文档数量，文档列表用按分类配色的标签显示分类；`GET /api/knowledge/categories` 返回标准分类、自定义分类与各自的可见文档数。
-- 示例文档内容集中在 `backend/app/services/document_catalog.py`，新增分类或文档后重启后端即可生效，重复启动不会产生重复数据。
+- 示例文档内容集中在 `api/app/services/document_catalog.py`，新增分类或文档后重启后端即可生效，重复启动不会产生重复数据。
 
 ## 网页链接入库
 
@@ -107,7 +108,7 @@
 ## 界面组件（Ant Design）
 
 - 全站统一使用 antd，`main.tsx` 根部以 `ConfigProvider` 注入中文语言包与主题令牌（主色 `#5b5bd6`、圆角 11px、控件高度 40px、字号 13.5px），与页面自定义设计变量观感一致。
-- **下拉框全部支持搜索**：统一使用 `frontend/src/SearchSelect.tsx`（封装 antd `Select`），输入关键词按选项文本做不区分大小写的包含匹配（中文、英文、编号均可搜），下拉宽度随内容自适应；「助手回放」的任务选择还能搜到被省略号截断的完整任务目标。全站已无原生 `<select>`。
+- **下拉框全部支持搜索**：统一使用 `shared/components/SearchSelect.tsx`（封装 antd `Select`），输入关键词按选项文本做不区分大小写的包含匹配（中文、英文、编号均可搜），下拉宽度随内容自适应；「助手回放」的任务选择还能搜到被省略号截断的完整任务目标。全站已无原生 `<select>`。
 - 其余表单与操作控件同步替换为 antd：`Input`、`Input.Password`（带显隐切换）、`Input.TextArea`、`Checkbox`、`Button`（primary / default / danger）、`Modal`（坏例记录、文档共享、版本管理、后台二次确认）、`Segmented`（登录入口、对话模式、后台页签）。
 - 导航菜单、文档行、标签 chip、聊天气泡内图标按钮与隐藏的文件选择框等布局/装饰性交互保留原生写法。
 - 全局 `input / textarea / select` 基础样式已限定 `:not([class*="ant-"])`，避免影响 antd 内部元素。
@@ -121,7 +122,7 @@
 
 ## 系统日志与监控大屏
 
-- **日志落盘**：后端日志同时输出到控制台与轮转文件 `backend/logs/doccite.log`（单文件 5MB、保留 5 份，可用环境变量 `DOCCITE_LOG_DIR` 调整目录），包含访问日志、慢请求告警、uvicorn 启动日志与异常堆栈。
+- **日志落盘**：后端日志同时输出到控制台与轮转文件 `api/logs/doccite.log`（单文件 5MB、保留 5 份，可用环境变量 `DOCCITE_LOG_DIR` 调整目录），包含访问日志、慢请求告警、uvicorn 启动日志与异常堆栈。
 - **结构化日志表**：所有 `4xx`（登录失败的 401、业务 400/403/409/413/422/429 等，探测性质 401/404 不记）写为 `warning`，`5xx` 写为 `error`，流式问答中途失败与后台事件也会入库到 `system_logs`；每条包含级别、分类、排查编号、请求方法与路径、状态码、可读问题、报错明细、处理建议、出错位置、完整堆栈、耗时与客户端 IP。
 - **后台「系统日志」页**（`/admin/logs`，需要 `admin.ops`）：顶部统计卡片（近 24 小时错误/警告/总量、日志文件大小与最近写入），支持按级别、分类、时间范围、关键字（问题/报错/路径/出错位置）与排查编号筛选、分页、每 5 秒自动刷新；点击任意一条打开详情弹窗查看「问题原因 / 处理建议 / 完整堆栈」，可一键复制排查编号；也可直接查看后端原始日志文件末尾内容。
 - **监控大屏**（`/admin/logs/screen`）：全屏深色大屏，每 5 秒自动刷新，展示近 24 小时 / 7 天 / 30 天的错误与警告趋势、日志分类分布、TOP 出错接口、TOP 错误原因与实时日志流，适合挂在值班屏上观察。
@@ -160,7 +161,7 @@
 - **调度互斥与重试**：提醒、待办到期提醒与周期任务采用数据库原子条件更新抢占，多实例部署不会重复发送；执行失败按 1/2/4 分钟指数退避重试，超过 3 次重试标记死信并向群机器人发告警（若已配置）。
 - **配置热同步**：`system_settings.config_version` 随后台保存递增，每个 worker 每 5 秒检测版本变化并重载运行时配置，不再只在一个进程里生效。
 - **流式问答可靠性**：SSE 每 15 秒发送心跳注释行，服务端检测客户端断连即关闭上游流并停止落库与计费；前端在连接中断时自动以 `retry=true` 重连一次（不会重复插入用户消息），并全局包裹 ErrorBoundary、统一空态与骨架屏。
-- **数据库迁移**：`backend/alembic.ini` + `backend/migrations/` 统一管理表结构变更，已执行到 `0006_phone_auth`；`bootstrap.prepare_schema` 仍保留幂等补列以兼容直接启动。日常迁移命令：`cd backend && python -m alembic upgrade head`。
+- **数据库迁移**：`api/alembic.ini` + `api/migrations/` 统一管理表结构变更，已执行到 `0006_phone_auth`；`bootstrap.prepare_schema` 仍保留幂等补列以兼容直接启动。日常迁移命令：`cd api && python -m alembic upgrade head`。
 - **健康检查与可观测性**：`GET /api/health` 检查数据库、调度器、模型、向量配置与节假日覆盖范围；所有响应带 `X-Request-ID` 与 `X-Response-Time-Ms`，服务端记录结构化访问日志，超过 1.5 秒的请求自动告警。
 - **备份与清理**：`python scripts/backup_db.py` 调用 mysqldump/pg_dump 压缩归档并保留最近 14 份；`python scripts/cleanup_logs.py --days 180` 统计过期日志，加 `--apply` 才删除 `usage_logs` / `agent_action_logs` / `vision_events` / `system_logs`。节假日官方库覆盖到 2027 年，剩余不足 90 天时 /api/health 与后台日历页显示更新提醒。
 - **CI**：`.github/workflows/ci.yml` 在 push / PR 时运行 pytest（含 SQLite 内存集成测试）与前端 lint + build。
@@ -190,25 +191,33 @@ USE_EMBEDDED_POSTGRES=false
 
 ```powershell
 cd D:\后端\python
-.\.venv\Scripts\python.exe -m pip install -r knowledge-workbench\backend\requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r knowledge-workbench\api\requirements.txt
 
-cd knowledge-workbench\backend
+cd knowledge-workbench\api
 $env:PYTHONPATH = (Get-Location).Path
 D:\后端\python\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-另开一个终端：
+另开终端安装工作区依赖并启动前台：
 
 ```powershell
-cd D:\后端\python\knowledge-workbench\frontend
+cd D:\后端\python\knowledge-workbench
 npm install
-npm run dev
+npm run dev:front        # 前台用户端 http://127.0.0.1:5173
 ```
 
-浏览器打开 http://127.0.0.1:5173  
-前台演示账号：`demo@example.com` / `demo1234`  
-知识编辑账号：`editor@example.com` / `editor1234`  
-后台演示账号：`admin@example.com` / `admin1234`
+再开一个终端启动后台管理端：
+
+```powershell
+cd D:\后端\python\knowledge-workbench
+npm run dev:back         # 后台管理端 http://127.0.0.1:5174
+```
+
+浏览器打开：
+- 前台用户端：http://127.0.0.1:5173 （前台演示账号 `demo@example.com` / `demo1234`，知识编辑 `editor@example.com` / `editor1234`）
+- 后台管理端：http://127.0.0.1:5174 （后台演示账号 `admin@example.com` / `admin1234`）
+
+前台侧边栏的「管理后台」、登录页的「后台登录」以及后台侧边栏的「返回前台」会在 http://127.0.0.1:5173 与 http://127.0.0.1:5174 之间跳转；如需改地址，构建时设置环境变量 `VITE_BACK_UI_URL` / `VITE_FRONT_UI_URL`。两端使用各自域名下的登录态，进入后台需用管理员账号登录。
 
 编辑账号可以进入后台总览、知识库管理和运营记录，但不能改模型密钥、视觉识别配置、图片存储配置或角色权限。
 
@@ -232,8 +241,9 @@ copy .env.example .env
 docker compose up --build
 ```
 
-前端：http://localhost:8080  
-后端：http://localhost:8000
+前台用户端：http://localhost:8080  
+后台管理端：http://localhost:8081  
+后端 API：http://localhost:8000
 
 ## 演示脚本
 
@@ -251,34 +261,74 @@ powershell -File .\scripts\demo.ps1
 ## 目录结构
 
 ```
-backend/            FastAPI 后端（路由、服务、模型、测试）
-  app/routers/      auth、chat、knowledge、admin、agent、automation_admin、category_admin、vision 等
-  app/services/     llm、llm_guard、http_client、embeddings、vector_index、reindex、category_service、
-                    scheduler_lock、scheduler_retry、system_logs、logging_setup、vision、oss、rbac、runtime、
-                    automations、calendar_cn、agent_audit 等
-  migrations/       Alembic 迁移版本（0001-0006）
-frontend/src/       React + TypeScript 前端（App.tsx、admin.tsx、AppChrome.tsx、Vision.tsx、
-                    VisionHistory.tsx、SearchSelect.tsx、References.tsx、States.tsx、ErrorBoundary.tsx、
-                    hooks.ts、admin/ 子页面模块、api.ts、index.css）
-docs/               架构文档
-scripts/            演示、备份与日志清理脚本
-.github/workflows/  CI（pytest + 前端 lint/build）
+api/                        FastAPI 后端（按后端分层规范组织）
+  app/main.py               应用入口：生命周期、中间件、异常处理、/api/health
+  app/core/                 config.py（配置）、security.py（鉴权与权限）、logging.py（日志落盘）
+  app/db/                   __init__.py（引擎/会话/Base）、bootstrap.py（启动补表补列）、seed.py（种子数据）
+  app/models/               ORM 模型包：user.py、chat.py、document.py、agent.py、vision.py、system.py
+  app/schemas/              Pydantic 模型包：auth.py、chat.py、document.py、agent.py、admin.py、vision.py
+  app/api/v1/router.py      v1 路由聚合，统一挂载到 main.py
+  app/api/v1/endpoints/     auth、chat、knowledge、admin、agent、automation_admin、category_admin、
+                            log_admin、evals、vision、sse
+  app/services/             业务服务：llm、llm_guard、http_client、embeddings、vector_index、reindex、
+                            category_service、scheduler_lock、scheduler_retry、system_logs、vision、oss、
+                            rbac、runtime、automations、calendar_cn、agent_audit、sms、notify 等
+  migrations/               Alembic 迁移版本（0001-0006）
+  tests/                    pytest 测试
+  evals/                    评测数据集
+front-ui/                   前台用户端（React + TypeScript + Vite，端口 5173）
+  src/assets/               静态资源（logo 等）
+  src/components/           前台通用组件（Markdown、References、States）
+  src/components/layout/    前台外壳 AppShell（侧边栏、改密弹窗）
+  src/hooks/                自定义 hooks（useAbortController 等）
+  src/pages/                页面模块：auth（登录/注册）、home、chat、vision、knowledge、docs、agent、evals
+  src/utils/                工具函数（format 时间格式、env 站点地址）
+  src/App.tsx               路由表
+  src/main.tsx              入口（主题、路由容器、错误边界）
+back-ui/                    后台管理端（React + TypeScript + Vite，端口 5174）
+  src/assets/               静态资源
+  src/components/           后台公共组件（Parts、ServiceMonitor）
+  src/components/layout/    后台外壳 AdminShell 与无权限提示
+  src/pages/                页面模块：login、overview、settings、vision、storage、knowledge、users、roles、
+                            audit、ops、announce、automations、categories、logs（列表与大屏）
+  src/utils/                工具函数（format、labels、chart、env）
+  src/App.tsx               登录态校验 + 后台路由分发
+shared/                     两端共享层（通过 @shared/* 别名引用）
+  api.ts                    统一 API 客户端（请求封装、令牌刷新、类型定义）
+  theme.ts                  antd 主题令牌
+  components/               跨端组件（ErrorBoundary、SearchSelect、Chart）
+  styles/index.css          全站样式与设计令牌
+docs/                       架构文档
+scripts/                    演示、启动、备份与日志清理脚本
+.github/workflows/          CI（api pytest + front-ui/back-ui lint/build）
+```
+
+前端工程使用 npm workspaces（根 `package.json`），通用命令：
+
+```powershell
+npm install                 # 安装两端依赖（提升到根 node_modules）
+npm run dev:front           # 启动前台（5173）
+npm run dev:back            # 启动后台（5174）
+npm run lint                # 两端 oxlint
+npm run build               # 两端 typecheck + 生产构建
 ```
 
 ## 测试
 
 ```powershell
-cd D:\后端\python\knowledge-workbench\backend
+cd D:\后端\python\knowledge-workbench\api
 $env:PYTHONPATH = (Get-Location).Path
 D:\后端\python\.venv\Scripts\python.exe -m pytest -q
 ```
 
-前端检查：
+前端检查（仓库根目录）：
 
 ```powershell
-cd D:\后端\python\knowledge-workbench\frontend
-npm run build
 npm run lint
+npm run build
+# 或只检查单个应用
+npm run build --workspace front-ui
+npm run build --workspace back-ui
 ```
 
 ## 作品集怎么讲

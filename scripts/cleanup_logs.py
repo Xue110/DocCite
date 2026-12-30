@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "api"))
 
 TABLES = ("usage_logs", "agent_action_logs", "vision_events", "system_logs")
 
@@ -22,7 +22,7 @@ TABLES = ("usage_logs", "agent_action_logs", "vision_events", "system_logs")
 async def cleanup(days: int, apply: bool) -> dict[str, int]:
     from sqlalchemy import text
 
-    from app.bootstrap import start_database
+    from app.db.bootstrap import start_database
     from app import db as db_module
 
     start_database()

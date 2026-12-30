@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "api"))
 
 
 def parse_db_url(url: str) -> dict:
@@ -89,7 +89,7 @@ def main() -> None:
     parser.add_argument("--dir", default=str(ROOT / "backups"), help="备份目录")
     args = parser.parse_args()
 
-    from app.config import get_settings
+    from app.core.config import get_settings
 
     url = get_settings().database_url
     if not url:

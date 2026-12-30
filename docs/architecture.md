@@ -15,8 +15,8 @@ flowchart LR
   API --> Files[文档解析与切分]
 ```
 
-- 前端：React + TypeScript，负责流式渲染、停止生成、引用点击、人工确认。
-- 后端：FastAPI。API Key 只放在服务端环境变量。
+- 前端：拆分为两个独立的 React + TypeScript 应用——前台 `front-ui/`（对话、视觉、知识库、文档、助手、评测）与后台 `back-ui/`（模型配置、视觉与存储、用户权限、审计与日志大屏），共享 `shared/` 中的 API 客户端、通用组件与样式；负责流式渲染、停止生成、引用点击、人工确认。
+- 后端：FastAPI（`api/`）。代码按 `core / db / models / schemas / api/v1/endpoints / services` 分层，API Key 只放在服务端环境变量。
 - 数据库：PostgreSQL。用户、会话、文档切片、待办、Agent 日志、评测结果都落库。
 - 检索：本地哈希向量写入 pgvector，再和关键词分数做混合排序。
 - 模型：默认走 OpenAI 兼容接口；未配置 `LLM_API_KEY` 时使用本地演示模型，保证作品集可离线演示。
